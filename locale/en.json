@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Live Balance Badge",
+    "description": "Shows the account wallet balance directly in the left sidebar, warns above the composer when it falls below a configurable threshold, and keeps it updated without opening a panel."
+  }
+}

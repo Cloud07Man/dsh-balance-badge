@@ -1,0 +1,48 @@
+{
+  "name": "@local/balance-badge",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Shows the live DeepSeek account balance directly in the left sidebar, warns when it drops below a configurable threshold, and keeps it fresh.",
+  "author": "yu (Cloud07Man)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Cloud07Man/dsh-balance-badge.git"
+  },
+  "homepage": "https://github.com/Cloud07Man/dsh-balance-badge#readme",
+  "bugs": {
+    "url": "https://github.com/Cloud07Man/dsh-balance-badge/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "cordis",
+    "plugin",
+    "balance",
+    "sidebar",
+    "ui"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-sidebar"]
+    }
+  }
+}
