@@ -1,94 +1,40 @@
-# Live Balance Badge
+# 实时余额标识
+带有绿色对勾、边框和淡淡的背景底色。读取失败时标识会抖动，并以红色显示`刷新失败`，持续数秒。点击操作在4秒轮询机制下串行执行，因此加载动画始终对应真实读取请求，而非读取缓存。
+## 余额不足提醒
+共三层提醒，全部由同一个阈值控制：
+1. **侧边栏标识**变为琥珀色，显示`余额不足`以及余额数值。
+2. **输入框上方横幅**弹出，展示当前余额、阈值、`去充值`链接和关闭按钮。钱包余额恢复后，如果再次跌破阈值，横幅会再次出现。
+3. **设置 → 通用 → 余额不足提醒**用于设置阈值（默认`¥5.00`，保存在当前浏览器；设为`0`则关闭提醒）。
+对比判断使用主钱包币种（此处为人民币）。未登录状态、账户服务不可用时，不会触发提醒。
 
-A DeepSeek Harness plugin that puts the account wallet balance straight into the
-left sidebar — no panel, no click. It sits in the sidebar foot, above Settings,
-keeps itself updated, and warns when the wallet runs low.
-
-## What it shows
-
-- In the wide sidebar: `账户余额` on the left, the live amount next to the
-  freshness dot on the right. The label switches to `余额不足` when the wallet
-  is below the alert threshold.
-- In the 56 px rail: the amount alone (`¥7.9`).
-- States: `未登录` when no account is signed in, `不可用` when the account
-  service is absent, and a warning dot when the last refresh failed (the last
-  known amount stays on screen).
-- Hover shows the full picture: balance, bonus wallet, account name, last update
-  time, and any refresh error. Click forces a Platform refresh.
-- A click answers visually: the status dot becomes a spinner and the label reads
-  `刷新中` while the Platform read is in flight, then the label flashes `已更新`
-  with a green check, border and a brief background tint. A failed read shakes
-  the badge and shows `刷新失败` in red for a couple of seconds. Clicks are
-  serialized behind the 4 s poll, so the spinner always covers a real read
-  rather than a cache hit.
-
-## Low balance alert
-
-Three layers, all driven by one threshold:
-
-1. **Sidebar badge** turns amber and reads `余额不足` with the amount.
-2. **Composer banner** appears above the input with the current balance, the
-   threshold, a `去充值` link, and a dismiss button. It returns on the next dip
-   after the wallet recovers.
-3. **Settings → General → 余额不足提醒** sets the threshold (default `¥5.00`,
-   stored in this browser; `0` disables the alert).
-
-The comparison uses the primary wallet currency (CNY here). Alerts never fire
-while signed out or when the account service is missing.
-
-
-## How it stays current
-
-- The Host half calls the Platform once and caches the result.
-- The browser polls the Host's local snapshot route every 4 seconds; inside the
-  10-second freshness window that is a pure cache read.
-- A stale read returns immediately and refreshes in the background, so polling
-  never waits on the network.
-- A finished turn (`turn/end`) schedules one debounced refresh, so the number
-  follows model spending within seconds of a reply — but only while the badge
-  has been looked at recently.
-- The click path (`refresh=1`) awaits a real Platform read.
-
-## Routes
-
+## 数据如何保持更新
+- 主机端向平台发起一次请求并缓存结果。
+- 浏览器每4秒轮询主机的本地快照接口；在10秒有效期窗口内，直接读取缓存。
+- 读取到过期缓存会立即返回结果，并在后台自动刷新，轮询不会阻塞等待网络请求。
+- 会话结束（`turn/end`）会触发一次防抖刷新，回复生成后的数秒内余额数值即可跟随模型消耗更新——前提是该标识近期被查看过。
+- 点击刷新路径（`refresh=1`）会等待平台真实读取结果。
+## 接口
 ```
 GET /api/balance-badge/snapshot?locale=zh-CN[&refresh=1]
 ```
-
-Returns `{ ok, available, signedIn, profile, wallets, bonusWallets, totals,
-bonusTotals, links, updatedAt, stale }`. Only `webServer` is required; the
-account provider is optional, and its absence is reported as
-`available: false`.
-
-## Install
-
-From GitHub:
-
+返回 `{ ok, available, signedIn, profile, wallets, bonusWallets, totals,
+bonusTotals, links, updatedAt, stale }`。仅需要 `webServer`；账户服务为可选，账户服务不存在时返回 `available: false`。
+## 安装
+通过 GitHub 安装：
 ```
 dsh plugin add github:Cloud07Man/dsh-balance-badge
 ```
-
-For the Desktop profile specifically:
-
+仅针对桌面配置文件安装：
 ```
 dsh plugin --profile desktop add github:Cloud07Man/dsh-balance-badge
 ```
-
-Or from a local checkout:
-
+或者使用本地源码安装：
 ```
-plugin_manager install_bundle <absolute path to this directory>
+plugin_manager install_bundle <该目录的绝对路径>
 ```
-
-## License
-
+## 许可证
 MIT
-
-## Notes
-
-- The badge lives in the shipped sidebar's footer-action seat, so it is visible
-  in every sidebar view without navigation.
-- On a collapsed Desktop sidebar the whole sidebar footer is hidden by the
-  shell; expand the sidebar to see the balance.
-- Balance data comes from the DeepSeek account API and is cached per Host
-  process; nothing is stored on disk by this plugin.
+## 备注
+- 该标识放置在自带侧边栏的底部操作位，无需跳转，在所有侧边栏视图中都可见。
+- 桌面端侧边栏收起时，外壳会隐藏整个侧边栏底部；展开侧边栏才能看到余额。
+- 余额数据来自 DeepSeek 账户 API，按主机进程缓存；本插件不会在磁盘上持久保存余额数据。
