@@ -1,23 +1,36 @@
 /**
  * Balance Badge — Host half.
  *
- * The Client half shows the wallet balance right in the sidebar foot, so the
- * data has to be fresh without the user clicking anything. This half owns one
- * cached Platform read and serves it to the browser as a cheap local endpoint:
+ * The Client half shows the balance of the selected model provider right in
+ * the sidebar foot, so the data has to be fresh without the user clicking
+ * anything. This half owns a small per-provider cache and serves it to the
+ * browser as cheap local endpoints:
  *
- *   GET /api/balance-badge/snapshot?locale=zh-CN[&refresh=1]
+ *   GET /api/balance-badge/providers?locale=zh-CN
+ *   GET /api/balance-badge/snapshot?locale=zh-CN&provider=<id>[&refresh=1]
  *
- * Freshness strategy:
- *  - A read served within FRESH_MS of the last successful Platform call returns
- *    the cache untouched (the browser polls this route, it must stay cheap).
+ * Providers are projected from the same directory the Settings → Models page
+ * uses: configured rows of `ctx.llm.listProviders()` joined with
+ * `ctx.llm.listConfigurableProviders()`, resolved against `ctx.settings`.
+ * Supported balance sources:
+ *  - `deepseek-account`: the signed-in DeepSeek account service.
+ *  - `deepseek-official`: DeepSeek API key via `GET /user/balance`.
+ *  - custom OpenAI-compatible routes (pi-ai): `GET /v1/usage` (Moonveil-style
+ *    `remaining`/`balance`/`unit`) with a DeepSeek-compatible `/user/balance`
+ *    fallback.
+ *
+ * Freshness strategy (per provider):
+ *  - A read served within FRESH_MS of the last successful call returns the
+ *    cache untouched (the browser polls this route, it must stay cheap).
  *  - A read of an older cache returns the cache immediately and starts ONE
- *    background Platform call, so a poll never waits on the network.
- *  - `refresh=1` (the badge's click) awaits a real Platform call.
- *  - `turn/end` triggers one debounced refresh, so the number follows model
- *    spending within seconds of a reply finishing.
+ *    background call, so a poll never waits on the network.
+ *  - `refresh=1` (the badge's click/switch) awaits a real call.
+ *  - `turn/end` triggers one debounced refresh of the active provider, so the
+ *    number follows model spending within seconds of a reply finishing.
  *
- * Only `webServer` is required; the account provider is optional and its
- * absence is reported as `available: false` instead of failing the plugin.
+ * Only `webServer` is required; the account/llm/settings/credentials services
+ * are optional and their absence degrades gracefully instead of failing the
+ * plugin.
  *
  * @module index.js
  */
@@ -28,29 +41,35 @@ const API_PREFIX = '/api/balance-badge'
 /** Sent as the Client metadata version to the Platform. */
 const VERSION = '1.0.0'
 
-/** Serve the cache without a Platform call for this long. */
+/** Serve the cache without a network/Platform call for this long. */
 const FRESH_MS = 10_000
-/** Minimum gap between two Platform calls started by polling/events. */
+/** Minimum gap between two calls started by polling/events. */
 const MIN_FETCH_GAP_MS = 3_000
 /** Profile name and avatar change rarely; keep them for ten minutes. */
 const PROFILE_TTL_MS = 10 * 60_000
-/** One Platform call may not hold the browser request longer than this. */
+/** One upstream call may not hold the browser request longer than this. */
 const REQUEST_TIMEOUT_MS = 10_000
 /** A finished turn schedules a refresh; bursts coalesce into one call. */
 const TURN_REFRESH_DELAY_MS = 2_000
+/** Keep the computed provider directory for a short moment between requests. */
+const PROVIDERS_TTL_MS = 1_500
+
+const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance'
+const DEEPSEEK_TOP_UP_URL = 'https://platform.deepseek.com/top_up'
 
 export const inject = ['webServer']
 
 export function apply(ctx) {
   const state = {
-    snapshot: null,
-    fetchedAt: 0,
-    lastAttemptAt: 0,
-    lastReadAt: 0,
     locale: 'zh-CN',
-    inFlight: null,
+    buckets: new Map(),
+    lastReadAt: 0,
+    activeProviderId: '',
     profile: null,
     profileAt: 0,
+    providersCache: null,
+    providersAt: 0,
+    providersInFlight: null,
   }
 
   let turnTimer = null
@@ -94,11 +113,6 @@ export function apply(ctx) {
     }
   }
 
-  function count(value) {
-    const number = Number(value)
-    return Number.isFinite(number) && number > 0 ? number : 0
-  }
-
   function normalizeLocale(raw) {
     const text = String(raw || '').trim()
     return /^[a-z]{2}(-[A-Za-z]{2,8})?$/.test(text) ? text : 'zh-CN'
@@ -133,18 +147,123 @@ export function apply(ctx) {
     return { ...snapshot, stale: Boolean(stale) }
   }
 
-  function unavailableSnapshot() {
+  function bucketOf(providerId) {
+    let bucket = state.buckets.get(providerId)
+    if (!bucket) {
+      bucket = { snapshot: null, fetchedAt: 0, lastAttemptAt: 0, inFlight: null, lastError: null, lastErrorAt: 0 }
+      state.buckets.set(providerId, bucket)
+    }
+    return bucket
+  }
+
+  function deriveKeyRef(provider) {
+    return `${String(provider || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+  }
+
+  function getPathValue(root, path) {
+    let current = root
+    for (const key of path || []) {
+      if (current === null || current === undefined || typeof current !== 'object') return undefined
+      current = current[key]
+    }
+    return current
+  }
+
+  function readSettingsNamespaces() {
+    const settings = optional('settings')
+    if (!settings || typeof settings.describe !== 'function') return []
+    try {
+      const described = settings.describe({ redactSecrets: true })
+      if (Array.isArray(described)) return described
+      if (described && Array.isArray(described.namespaces)) return described.namespaces
+      return []
+    } catch {
+      return []
+    }
+  }
+
+  function unavailableSnapshot(provider) {
     return {
       ok: true,
       available: false,
       signedIn: false,
+      status: 'unavailable',
       reason: 'account-service-missing',
+      providerId: provider ? provider.id : null,
+      providerName: provider ? provider.name : null,
+      providerKind: provider ? provider.kind : null,
       profile: null,
       wallets: [],
       bonusWallets: [],
       totals: {},
       bonusTotals: {},
       links: null,
+      updatedAt: Date.now(),
+      stale: false,
+    }
+  }
+
+  function emptyProvidersSnapshot() {
+    return {
+      ok: true,
+      available: false,
+      signedIn: false,
+      status: 'no-providers',
+      reason: 'no-configured-providers',
+      providerId: null,
+      providerName: null,
+      providerKind: null,
+      profile: null,
+      wallets: [],
+      bonusWallets: [],
+      totals: {},
+      bonusTotals: {},
+      links: null,
+      updatedAt: Date.now(),
+      stale: false,
+    }
+  }
+
+  function statusSnapshot(provider, status) {
+    return {
+      ok: true,
+      available: true,
+      signedIn: false,
+      status,
+      reason: status,
+      providerId: provider.id,
+      providerName: provider.name,
+      providerKind: provider.kind,
+      profile: null,
+      wallets: [],
+      bonusWallets: [],
+      totals: {},
+      bonusTotals: {},
+      links: null,
+      updatedAt: Date.now(),
+      stale: false,
+    }
+  }
+
+  function apiSnapshot(provider, wallets, bonusWallets, extra) {
+    const options = extra || {}
+    const cleanWallets = walletList(wallets)
+    const cleanBonus = walletList(bonusWallets)
+    return {
+      ok: true,
+      available: true,
+      signedIn: true,
+      status: 'ready',
+      providerId: provider.id,
+      providerName: provider.name,
+      providerKind: provider.kind,
+      profile: null,
+      wallets: cleanWallets,
+      bonusWallets: cleanBonus,
+      totals: sumWallets(cleanWallets),
+      bonusTotals: sumWallets(cleanBonus),
+      links: options.links || null,
+      ...(options.planName ? { planName: options.planName } : {}),
       updatedAt: Date.now(),
       stale: false,
     }
@@ -173,8 +292,258 @@ export function apply(ctx) {
     )
   }
 
-  /** Read the Platform once and build a complete snapshot (may reject). */
-  async function fetchSnapshot(account, locale) {
+  /**
+   * Project the configured rows of the Settings → Models page.
+   * Mirrors `joinProviderDirectory` + the `configured` filter + the
+   * DeepSeek Account catalog visibility rule from the models settings store.
+   * @returns {Promise<Array<{id:string,name:string,kind:string,apiKeyRef?:string,baseURL?:string}>>}
+   */
+  async function computeProviders() {
+    const llm = optional('llm')
+    if (!llm) return []
+
+    let registered = []
+    let directory = []
+    try {
+      if (typeof llm.listProviders === 'function') registered = llm.listProviders() || []
+    } catch {
+      registered = []
+    }
+    try {
+      if (typeof llm.listConfigurableProviders === 'function') directory = llm.listConfigurableProviders() || []
+    } catch {
+      directory = []
+    }
+    if (!Array.isArray(registered)) registered = []
+    if (!Array.isArray(directory)) directory = []
+
+    const activeIds = new Set(registered.map((item) => item && item.id).filter(Boolean))
+    const declared = new Set(directory.map((item) => item && item.provider).filter(Boolean))
+    const rows = directory
+      .filter((item) => item && item.provider)
+      .map((item) => ({
+        provider: item.provider,
+        displayName: item.displayName || item.provider,
+        settingsNs: item.settingsNs || '',
+        settingsPath: Array.isArray(item.settingsPath) ? item.settingsPath : [],
+        defaultBaseURL: typeof item.defaultBaseURL === 'string' ? item.defaultBaseURL : '',
+      }))
+    for (const item of registered) {
+      if (!item || !item.id || declared.has(item.id)) continue
+      rows.push({
+        provider: item.id,
+        displayName: item.name || item.id,
+        settingsNs: '',
+        settingsPath: [],
+        defaultBaseURL: '',
+      })
+    }
+    // Account and official routes first, then declaration order — same as Models.
+    rows.sort((left, right) =>
+      (left.provider === 'deepseek-account' ? 0 : left.provider === 'deepseek-official' ? 1 : 2)
+      - (right.provider === 'deepseek-account' ? 0 : right.provider === 'deepseek-official' ? 1 : 2))
+
+    const namespaces = readSettingsNamespaces()
+    const nsById = new Map()
+    for (const namespace of namespaces) {
+      if (namespace && typeof namespace.ns === 'string') nsById.set(namespace.ns, namespace)
+    }
+
+    const providers = []
+    for (const entry of rows) {
+      const providerId = entry.provider
+      if (activeIds.size > 0 && !activeIds.has(providerId)) continue
+      const namespace = entry.settingsNs ? nsById.get(entry.settingsNs) : undefined
+      if (!namespace) continue
+      const profileValue = entry.settingsPath.length > 0
+        ? getPathValue(namespace.value, entry.settingsPath)
+        : namespace.value
+      const configured = entry.settingsPath.length === 0 || profileValue !== undefined
+      if (!configured) continue
+
+      if (providerId === 'deepseek-account') {
+        const account = accountProvider()
+        if (!account) continue
+        let models = []
+        try {
+          if (typeof llm.listModels === 'function') models = (await llm.listModels(providerId)) || []
+        } catch {
+          models = []
+        }
+        if (!Array.isArray(models) || models.length === 0) continue
+        providers.push({
+          id: providerId,
+          name: entry.displayName || 'DeepSeek Account',
+          kind: 'account',
+        })
+        continue
+      }
+
+      const profile = profileValue && typeof profileValue === 'object' ? profileValue : {}
+      const apiKeyRef = typeof profile.apiKeyEnv === 'string' && profile.apiKeyEnv.length > 0
+        ? profile.apiKeyEnv
+        : deriveKeyRef(providerId)
+
+      if (providerId === 'deepseek-official') {
+        providers.push({
+          id: providerId,
+          name: entry.displayName || 'DeepSeek API',
+          kind: 'deepseek-api',
+          apiKeyRef,
+        })
+        continue
+      }
+
+      const configuredBase = typeof profile.baseURL === 'string' ? profile.baseURL.trim() : ''
+      const baseURL = configuredBase || entry.defaultBaseURL
+      providers.push({
+        id: providerId,
+        name: entry.displayName || profile.displayName || providerId,
+        kind: baseURL ? 'usage-api' : 'unsupported',
+        apiKeyRef,
+        baseURL,
+      })
+    }
+    return providers
+  }
+
+  /** Cached provider directory projection. */
+  function getProviders(force) {
+    const now = Date.now()
+    if (!force && state.providersCache && now - state.providersAt < PROVIDERS_TTL_MS) {
+      return Promise.resolve(state.providersCache)
+    }
+    if (state.providersInFlight) return state.providersInFlight
+    let attempt
+    attempt = computeProviders()
+      .then((providers) => {
+        state.providersCache = providers
+        state.providersAt = Date.now()
+        return providers
+      })
+      .finally(() => {
+        if (state.providersInFlight === attempt) state.providersInFlight = null
+      })
+    state.providersInFlight = attempt
+    return attempt
+  }
+
+  async function resolveProvider(requestedId) {
+    let providers = await getProviders(false)
+    let provider = requestedId ? providers.find((item) => item.id === requestedId) : undefined
+    if (!provider && requestedId) {
+      providers = await getProviders(true)
+      provider = providers.find((item) => item.id === requestedId)
+    }
+    if (!provider) {
+      provider = providers.find((item) => item.id === 'deepseek-account') || providers[0] || null
+    }
+    return { provider, providers }
+  }
+
+  async function resolveCredentialValue(ref) {
+    if (!ref) return undefined
+    const credentials = optional('credentials')
+    if (credentials && typeof credentials.resolve === 'function') {
+      try {
+        const hit = await credentials.resolve(ref)
+        const value = hit && typeof hit === 'object' ? hit.value : hit
+        if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+      } catch {
+        /* fall through to the launch environment */
+      }
+    }
+    try {
+      if (typeof process !== 'undefined' && process.env) {
+        const value = process.env[ref]
+        if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+      }
+    } catch {
+      /* environment unavailable */
+    }
+    return undefined
+  }
+
+  async function fetchJson(url, headers) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: controller ? controller.signal : undefined,
+      })
+      const text = await response.text()
+      let body = null
+      try {
+        body = text ? JSON.parse(text) : null
+      } catch {
+        body = null
+      }
+      if (!response.ok) {
+        let detail = ''
+        if (body && typeof body === 'object') {
+          const candidate = body.message || body.msg || body.code
+            || (body.error && (body.error.message || body.error))
+          if (typeof candidate === 'string' && candidate.length > 0) detail = candidate
+        }
+        throw new Error(`HTTP ${response.status}${detail ? ` ${detail.slice(0, 160)}` : ''}`)
+      }
+      return body
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  /** Parse a balance payload from Moonveil-style `/v1/usage` or DeepSeek-style `/user/balance`. */
+  function parseBalancePayload(data) {
+    if (!data || typeof data !== 'object') return null
+
+    if (Array.isArray(data.balance_infos)) {
+      const wallets = []
+      const bonusWallets = []
+      for (const info of data.balance_infos) {
+        if (!info || typeof info !== 'object') continue
+        const currency = String(info.currency || '').toUpperCase()
+        if (currency !== 'CNY' && currency !== 'USD') continue
+        const total = Number(info.total_balance)
+        if (!Number.isFinite(total)) continue
+        wallets.push({ currency, balance: total })
+        const granted = Number(info.granted_balance)
+        if (Number.isFinite(granted) && granted > 0) {
+          bonusWallets.push({ currency, balance: granted })
+        }
+      }
+      return wallets.length > 0 ? { wallets, bonusWallets } : null
+    }
+
+    const unitText = typeof data.unit === 'string' ? data.unit.trim().toUpperCase() : ''
+    const currency = unitText === 'CNY' || unitText === 'USD' ? unitText : 'USD'
+    for (const key of ['remaining', 'balance']) {
+      const raw = data[key]
+      if (raw === undefined || raw === null || raw === '') continue
+      const amount = Number(raw)
+      if (Number.isFinite(amount)) {
+        return {
+          wallets: [{ currency, balance: amount }],
+          bonusWallets: [],
+          ...(typeof data.planName === 'string' && data.planName ? { planName: data.planName } : {}),
+        }
+      }
+    }
+    return null
+  }
+
+  function usageEndpoints(baseURL) {
+    const base = String(baseURL || '').trim().replace(/\/+$/, '')
+    if (!/^https?:\/\//i.test(base)) return []
+    const v1 = /\/v1$/i.test(base) ? base : `${base}/v1`
+    const origin = base.replace(/\/v1$/i, '')
+    return [`${v1}/usage`, `${origin}/user/balance`]
+  }
+
+  /** Read the signed-in DeepSeek Account Platform snapshot (may reject). */
+  async function fetchAccountSnapshot(account, locale, provider) {
     const accountState = await withTimeout(account.getState(), REQUEST_TIMEOUT_MS)
     const links = (accountState && accountState.links) || null
     const now = Date.now()
@@ -182,6 +551,10 @@ export function apply(ctx) {
       ok: true,
       available: true,
       signedIn: Boolean(accountState && accountState.status === 'credential-stored'),
+      status: 'ready',
+      providerId: provider.id,
+      providerName: provider.name,
+      providerKind: provider.kind,
       profile: null,
       wallets: [],
       bonusWallets: [],
@@ -192,7 +565,10 @@ export function apply(ctx) {
       stale: false,
     }
 
-    if (!snapshot.signedIn) return snapshot
+    if (!snapshot.signedIn) {
+      snapshot.status = 'signed-out'
+      return snapshot
+    }
 
     const meta = {
       version: VERSION,
@@ -233,58 +609,171 @@ export function apply(ctx) {
     return snapshot
   }
 
-  /** Start one Platform call unless one is already running. */
-  function ensureFresh(locale, options) {
+  async function fetchDeepSeekApiSnapshot(provider, key) {
+    if (!key) return statusSnapshot(provider, 'credential-missing')
+    const data = await fetchJson(DEEPSEEK_BALANCE_URL, {
+      authorization: `Bearer ${key}`,
+      accept: 'application/json',
+    })
+    const parsed = parseBalancePayload(data)
+    if (!parsed) throw new Error('balance-unavailable')
+    return apiSnapshot(provider, parsed.wallets, parsed.bonusWallets, {
+      links: { topUpUrl: DEEPSEEK_TOP_UP_URL },
+    })
+  }
+
+  async function fetchUsageApiSnapshot(provider) {
+    if (provider.kind === 'unsupported' || !provider.baseURL) {
+      return statusSnapshot(provider, 'unsupported')
+    }
+    const key = await resolveCredentialValue(provider.apiKeyRef)
+    if (!key) return statusSnapshot(provider, 'credential-missing')
+
+    const endpoints = usageEndpoints(provider.baseURL)
+    if (endpoints.length === 0) return statusSnapshot(provider, 'unsupported')
+
+    let lastError = null
+    let onlyNotFound = true
+    for (const url of endpoints) {
+      try {
+        const data = await fetchJson(url, {
+          authorization: `Bearer ${key}`,
+          accept: 'application/json',
+        })
+        const parsed = parseBalancePayload(data)
+        if (parsed) {
+          return apiSnapshot(provider, parsed.wallets, parsed.bonusWallets, {
+            ...(parsed.planName ? { planName: parsed.planName } : {}),
+          })
+        }
+      } catch (error) {
+        lastError = error
+        const message = messageOf(error)
+        if (/\b401\b/.test(message)) throw error
+        if (!/\b404\b/.test(message)) onlyNotFound = false
+      }
+    }
+    if (onlyNotFound) return statusSnapshot(provider, 'unsupported')
+    throw lastError || new Error('balance-unavailable')
+  }
+
+  /** Read one provider's live balance and build a complete snapshot (may reject). */
+  async function fetchSnapshotFor(provider, locale) {
+    if (provider.kind === 'account') {
+      const account = accountProvider()
+      if (!account) return unavailableSnapshot(provider)
+      return fetchAccountSnapshot(account, locale, provider)
+    }
+    if (provider.kind === 'deepseek-api') {
+      const key = await resolveCredentialValue(provider.apiKeyRef)
+      return fetchDeepSeekApiSnapshot(provider, key)
+    }
+    return fetchUsageApiSnapshot(provider)
+  }
+
+  /** Start one call for this provider unless one is already running. */
+  function ensureFresh(provider, locale, options) {
     const force = Boolean(options && options.force)
-    const account = accountProvider()
-    if (!account) return Promise.resolve(unavailableSnapshot())
-    if (state.inFlight) return state.inFlight
-    if (!force && Date.now() - state.lastAttemptAt < MIN_FETCH_GAP_MS) {
-      return Promise.resolve(state.snapshot ? withStale(state.snapshot, true) : unavailableSnapshot())
+    if (provider.kind === 'account' && !accountProvider()) {
+      return Promise.resolve(unavailableSnapshot(provider))
+    }
+    const bucket = bucketOf(provider.id)
+    if (bucket.inFlight) return bucket.inFlight
+    if (!force && bucket.snapshot && Date.now() - bucket.lastAttemptAt < MIN_FETCH_GAP_MS) {
+      return Promise.resolve(withStale(bucket.snapshot, true))
     }
 
-    state.lastAttemptAt = Date.now()
+    bucket.lastAttemptAt = Date.now()
     let attempt
-    attempt = fetchSnapshot(account, locale)
+    attempt = fetchSnapshotFor(provider, locale)
       .then((snapshot) => {
-        state.snapshot = snapshot
-        state.fetchedAt = snapshot.updatedAt
+        bucket.snapshot = snapshot
+        bucket.fetchedAt = snapshot.updatedAt || Date.now()
+        bucket.lastError = null
+        bucket.lastErrorAt = 0
         return snapshot
       })
-      .finally(() => {
-        if (state.inFlight === attempt) state.inFlight = null
+      .catch((error) => {
+        bucket.lastError = error
+        bucket.lastErrorAt = Date.now()
+        throw error
       })
-    state.inFlight = attempt
+      .finally(() => {
+        if (bucket.inFlight === attempt) bucket.inFlight = null
+      })
+    bucket.inFlight = attempt
     return attempt
   }
 
-  function readSnapshot(locale, force) {
-    if (!accountProvider()) return Promise.resolve(unavailableSnapshot())
+  async function readSnapshot(requestedId, locale, force) {
     state.lastReadAt = Date.now()
     if (locale) state.locale = normalizeLocale(locale)
-    const age = Date.now() - state.fetchedAt
-    if (!force && state.snapshot && age < FRESH_MS) {
-      return Promise.resolve(withStale(state.snapshot, false))
+    const { provider } = await resolveProvider(requestedId)
+    if (!provider) return emptyProvidersSnapshot()
+    state.activeProviderId = provider.id
+    if (provider.kind === 'account' && !accountProvider()) {
+      return unavailableSnapshot(provider)
     }
-    if (!force && state.snapshot) {
+    const bucket = bucketOf(provider.id)
+    if (!force && bucket.lastError && Date.now() - bucket.lastErrorAt < FRESH_MS) {
+      // Keep a failed read cheap for polls; a click/switch (`force`) retries now.
+      if (bucket.snapshot) return withStale(bucket.snapshot, true)
+      throw bucket.lastError
+    }
+    const age = Date.now() - bucket.fetchedAt
+    if (!force && bucket.snapshot && age < FRESH_MS) {
+      return withStale(bucket.snapshot, false)
+    }
+    if (!force && bucket.snapshot) {
       // Serve immediately, refresh behind the response: a poll never blocks on
       // the network, and the next poll picks up the new number.
-      ensureFresh(locale, { force: false }).catch(() => {})
-      return Promise.resolve(withStale(state.snapshot, true))
+      ensureFresh(provider, locale, { force: false }).catch(() => {})
+      return withStale(bucket.snapshot, true)
     }
-    return ensureFresh(locale, { force: true })
+    return ensureFresh(provider, locale, { force: true })
   }
 
   function scheduleTurnRefresh() {
     if (turnTimer !== null) return
-    // Nobody has looked at the badge recently: skip the Platform round trip.
+    // Nobody has looked at the badge recently: skip the upstream round trip.
     if (Date.now() - state.lastReadAt > 120_000) return
-    if (!accountProvider()) return
+    const providerId = state.activeProviderId
+    if (!providerId) return
     turnTimer = setTimeout(() => {
       turnTimer = null
-      ensureFresh(state.locale, { force: true }).catch(() => {})
+      resolveProvider(providerId).then(({ provider }) => {
+        if (!provider) return
+        if (provider.kind === 'account' && !accountProvider()) return
+        ensureFresh(provider, state.locale, { force: true }).catch(() => {})
+      }).catch(() => {})
     }, TURN_REFRESH_DELAY_MS)
   }
+
+  function queryParam(req, name) {
+    try {
+      return new URL(req.url || '/', 'http://localhost').searchParams.get(name)
+    } catch {
+      return null
+    }
+  }
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${API_PREFIX}/providers`,
+    handler: (req, res) => respond(res, () => {
+      if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+        return { ok: false, error: 'method-not-allowed' }
+      }
+      return getProviders(true).then((providers) => ({
+        ok: true,
+        providers: providers.map((provider) => ({
+          id: provider.id,
+          name: provider.name,
+          kind: provider.kind,
+        })),
+      }))
+    }),
+  }), 'balance-badge: providers endpoint')
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
@@ -293,14 +782,9 @@ export function apply(ctx) {
       if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
         return { ok: false, error: 'method-not-allowed' }
       }
-      let search
-      try {
-        search = new URL(req.url || '/', 'http://localhost').searchParams
-      } catch {
-        search = new URLSearchParams()
-      }
-      const force = search.get('refresh') === '1' || search.get('refresh') === 'true'
-      return readSnapshot(search.get('locale'), force)
+      const force = queryParam(req, 'refresh') === '1' || queryParam(req, 'refresh') === 'true'
+      const provider = queryParam(req, 'provider') || ''
+      return readSnapshot(provider, queryParam(req, 'locale'), force)
     }),
   }), 'balance-badge: snapshot endpoint')
 

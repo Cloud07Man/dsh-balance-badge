@@ -29,21 +29,43 @@ window.__ModuleLoader__.load({
     /** Below this the badge warns; 0 disables the alert. Stored per browser. */
     const THRESHOLD_KEY = 'dsh.balance-badge.threshold'
     const DEFAULT_THRESHOLD = 5
+    /** Which provider's balance the badge shows; stored per browser. */
+    const PROVIDER_KEY = 'dsh.balance-badge.provider'
+
+    function readStoredProvider() {
+      try {
+        const raw = window.localStorage.getItem(PROVIDER_KEY)
+        return typeof raw === 'string' ? raw : ''
+      } catch {
+        return ''
+      }
+    }
+
+    function writeStoredProvider(id) {
+      try { window.localStorage.setItem(PROVIDER_KEY, String(id || '')) } catch { /* private mode */ }
+    }
 
     // ── copy ────────────────────────────────────────────────────────────────
     const DICT = {
       en: {
         nav: 'Balance',
         label: 'Balance',
+        accountProvider: 'DeepSeek Account',
         low: 'Low balance',
         signedOut: 'Signed out',
         unavailable: 'Unavailable',
+        noKey: 'No API key',
+        unsupported: 'Not supported',
+        noProviders: 'No configured model providers',
         loading: '…',
         error: 'Balance failed',
         bonus: 'Includes {amount} bonus',
         account: 'Account {name}',
         updated: 'Updated {time}',
-        clickRefresh: 'Click to refresh the balance',
+        providerTip: 'Viewing: {provider}',
+        tipNoKey: 'This provider has no API key configured. Add one in Settings → Models.',
+        tipUnsupported: 'No balance endpoint is available for this provider.',
+        clickRefresh: 'Left-click to refresh · Right-click to switch API',
         refreshing: 'Refreshing',
         refreshed: 'Refreshed',
         refreshFailed: 'Refresh failed',
@@ -72,15 +94,22 @@ window.__ModuleLoader__.load({
       zh: {
         nav: '余额',
         label: '账户余额',
+        accountProvider: 'DeepSeek 账号',
         low: '余额不足',
         signedOut: '未登录',
         unavailable: '不可用',
+        noKey: '未配置密钥',
+        unsupported: '暂不支持',
+        noProviders: '没有已配置的模型提供商',
         loading: '…',
         error: '余额读取失败',
         bonus: '含赠送 {amount}',
         account: '账号 {name}',
         updated: '更新于 {time}',
-        clickRefresh: '点击刷新余额',
+        providerTip: '正在查看：{provider}',
+        tipNoKey: '这个提供商还没有可用的 API 密钥，请到 设置 → 模型 里配置',
+        tipUnsupported: '没有找到这个提供商的余额查询接口',
+        clickRefresh: '左键刷新余额，右键切换 API',
         refreshing: '刷新中',
         refreshed: '已更新',
         refreshFailed: '刷新失败',
@@ -163,25 +192,36 @@ window.__ModuleLoader__.load({
     function fmtMoney(currency, value) {
       const number = Number(value)
       const amount = Number.isFinite(number) ? number : 0
+      const abs = Math.abs(amount)
+      const digits = abs > 0 && abs < 0.01 ? 4 : 2
       let text
-      if (Math.abs(amount) >= 10_000) {
+      if (abs >= 10_000) {
         try {
-          text = amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+          text = abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
         } catch {
-          text = amount.toFixed(2)
+          text = abs.toFixed(2)
         }
       } else {
-        text = amount.toFixed(2)
+        text = abs.toFixed(digits)
       }
-      return `${currency === 'USD' ? '$' : '¥'}${text}`
+      const sign = amount < 0 ? '-' : ''
+      return `${sign}${currency === 'USD' ? '$' : '¥'}${text}`
     }
 
     function fmtCompact(currency, value) {
       const number = Number(value)
       const amount = Number.isFinite(number) ? number : 0
-      const magnitude = Math.abs(amount)
-      const text = magnitude >= 1000 ? `${(amount / 1000).toFixed(1)}k` : amount.toFixed(1)
-      return `${currency === 'USD' ? '$' : '¥'}${text}`
+      const abs = Math.abs(amount)
+      const digits = abs > 0 && abs < 0.1 ? 2 : 1
+      const text = abs >= 1000 ? `${(abs / 1000).toFixed(1)}k` : abs.toFixed(digits)
+      const sign = amount < 0 ? '-' : ''
+      return `${sign}${currency === 'USD' ? '$' : '¥'}${text}`
+    }
+
+    function providerDisplayName(provider, t) {
+      if (!provider) return ''
+      if (provider.id === 'deepseek-account') return t('accountProvider')
+      return provider.name || provider.id
     }
 
     function fmtClock(time) {
@@ -222,12 +262,21 @@ window.__ModuleLoader__.load({
     // ── stores ──────────────────────────────────────────────────────────────
     /** One polling loop shared by every seat of this plugin. */
     function createBalanceStore(locale) {
-      let state = { data: null, error: '', fetching: false }
+      let state = {
+        data: null,
+        error: '',
+        fetching: false,
+        providers: [],
+        providersLoaded: false,
+        providersLoading: false,
+        providerId: readStoredProvider(),
+      }
       const listeners = new Set()
       let timer = null
       let abort = null
       let running = false
       let queued = false
+      let providersPromise = null
       /** Requests run one at a time, so a click lands on a real read. */
       let chain = Promise.resolve()
 
@@ -242,12 +291,59 @@ window.__ModuleLoader__.load({
         emit()
       }
 
+      /** Pull the Settings → Models configured provider list from the Host. */
+      function loadProviders() {
+        if (providersPromise) return providersPromise
+        update({ providersLoading: true })
+        providersPromise = (async () => {
+          try {
+            const url = `${API}/providers?locale=${encodeURIComponent(activeLocaleId(locale))}`
+            const response = await fetch(url, { cache: 'no-store', headers: { accept: 'application/json' } })
+            const body = await response.json().catch(() => null)
+            if (!body || body.ok !== true || !Array.isArray(body.providers)) {
+              throw new Error((body && body.error) || `HTTP ${response.status}`)
+            }
+            const providers = body.providers.filter((item) => item && typeof item.id === 'string')
+            let selected = state.providerId
+            if (!providers.some((item) => item.id === selected)) {
+              const stored = readStoredProvider()
+              if (stored && providers.some((item) => item.id === stored)) {
+                selected = stored
+              } else if (providers.some((item) => item.id === 'deepseek-account')) {
+                selected = 'deepseek-account'
+              } else {
+                selected = providers.length > 0 ? providers[0].id : ''
+              }
+              if (selected) writeStoredProvider(selected)
+            }
+            const switched = selected !== state.providerId
+            update({
+              providers,
+              providersLoaded: true,
+              providersLoading: false,
+              ...(switched ? { providerId: selected, data: null, error: '' } : {}),
+            })
+          } catch {
+            update({ providersLoading: false })
+          } finally {
+            providersPromise = null
+          }
+          return state.providers
+        })()
+        return providersPromise
+      }
+
       async function read(force) {
+        const providerAtRequest = state.providerId
         const controller = typeof AbortController === 'function' ? new AbortController() : null
         abort = controller
         update({ fetching: true })
         try {
-          const url = `${API}/snapshot?locale=${encodeURIComponent(activeLocaleId(locale))}${force ? '&refresh=1' : ''}`
+          const params = new URLSearchParams()
+          params.set('locale', activeLocaleId(locale))
+          if (providerAtRequest) params.set('provider', providerAtRequest)
+          if (force) params.set('refresh', '1')
+          const url = `${API}/snapshot?${params.toString()}`
           const response = await fetch(url, {
             cache: 'no-store',
             headers: { accept: 'application/json' },
@@ -255,12 +351,19 @@ window.__ModuleLoader__.load({
           })
           const body = await response.json().catch(() => null)
           if (!body || body.ok !== true) throw new Error((body && body.error) || `HTTP ${response.status}`)
-          update({ data: body, error: '', fetching: false })
+          if (state.providerId !== providerAtRequest) return
+          const patch = { data: body, error: '', fetching: false }
+          if (body.providerId && body.providerId !== state.providerId) {
+            patch.providerId = body.providerId
+            writeStoredProvider(body.providerId)
+          }
+          update(patch)
         } catch (error) {
           if (controller && controller.signal.aborted) {
             update({ fetching: false })
             return
           }
+          if (state.providerId !== providerAtRequest) return
           update({ error: (error && error.message) || String(error || 'error'), fetching: false })
         } finally {
           if (!force) queued = false
@@ -270,8 +373,8 @@ window.__ModuleLoader__.load({
 
       /**
        * Queue one snapshot read. Polls collapse into a single waiting request;
-       * a click (`force`) always queues behind whatever is running, so the
-       * promise it returns settles exactly when the Platform read finishes.
+       * a click or a provider switch (`force`) always queues behind whatever
+       * is running, so the promise it returns settles when the read finishes.
        */
       function request(force) {
         if (!force) {
@@ -281,6 +384,15 @@ window.__ModuleLoader__.load({
         const next = chain.then(() => read(Boolean(force)), () => read(Boolean(force)))
         chain = next.then(() => {}, () => {})
         return next
+      }
+
+      /** Switch the displayed provider and pull its live balance right away. */
+      function selectProvider(id) {
+        if (!id || typeof id !== 'string') return Promise.resolve()
+        if (state.providerId === id) return Promise.resolve(state)
+        writeStoredProvider(id)
+        update({ providerId: id, data: null, error: '' })
+        return request(true)
       }
 
       function schedule() {
@@ -299,7 +411,12 @@ window.__ModuleLoader__.load({
       function start() {
         if (running) return
         running = true
-        request(false).finally(schedule)
+        const boot = async () => {
+          try { await loadProviders() } catch { /* the snapshot route still picks a default */ }
+          await request(false)
+          schedule()
+        }
+        boot()
         if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
           document.addEventListener('visibilitychange', onVisible)
         }
@@ -320,6 +437,8 @@ window.__ModuleLoader__.load({
       return {
         get: () => state,
         refresh: (force) => request(Boolean(force)),
+        loadProviders,
+        selectProvider,
         subscribe(listener) {
           listeners.add(listener)
           if (listeners.size === 1) start()
@@ -544,7 +663,7 @@ window.__ModuleLoader__.load({
     }
 
     // ── sidebar badge ───────────────────────────────────────────────────────
-    function createAction(locale, store, thresholdStore) {
+    function createAction(locale, store, thresholdStore, showProviderMenu) {
       return function BalanceAction(owner) {
         useLocaleRevision(locale)
         const t = (key, vars) => translate(locale, key, vars)
@@ -588,6 +707,23 @@ window.__ModuleLoader__.load({
           )
         }
 
+        const providers = Array.isArray(state.providers) ? state.providers : []
+        const providerId = state.providerId || (snapshot && snapshot.providerId) || ''
+        const currentProvider = providers.find((item) => item.id === providerId) || null
+        const snapshotProvider = snapshot && snapshot.providerId
+          ? (providers.find((item) => item.id === snapshot.providerId) || {
+            id: snapshot.providerId,
+            name: snapshot.providerName || snapshot.providerId,
+            kind: snapshot.providerKind,
+          })
+          : null
+        const activeProvider = currentProvider || snapshotProvider
+        const providerName = activeProvider ? providerDisplayName(activeProvider, t) : ''
+        const customLabel = Boolean(
+          (currentProvider && currentProvider.id !== 'deepseek-account')
+          || (!currentProvider && snapshot && snapshot.providerKind && snapshot.providerKind !== 'account'))
+        const baseLabel = customLabel && providerName ? providerName : t('label')
+
         const currency = primaryCurrency(snapshot)
         const amount = currency ? fmtMoney(currency, snapshot.totals[currency]) : null
         const compactAmount = currency ? fmtCompact(currency, snapshot.totals[currency]) : null
@@ -605,6 +741,12 @@ window.__ModuleLoader__.load({
         if (state.error && !snapshot) {
           tone = 'err'
           display = t('error')
+        } else if (snapshot && snapshot.status === 'credential-missing') {
+          tone = 'idle'
+          display = t('noKey')
+        } else if (snapshot && snapshot.status === 'unsupported') {
+          tone = 'idle'
+          display = t('unsupported')
         } else if (snapshot && snapshot.available === false) {
           tone = 'idle'
           display = t('unavailable')
@@ -620,8 +762,11 @@ window.__ModuleLoader__.load({
         }
 
         const titleLines = []
+        if (providerName) titleLines.push(t('providerTip', { provider: providerName }))
         if (broken) titleLines.push(t('failedTip', { message: state.error || '—' }))
         if (!available) titleLines.push(t('tipUnavailable'))
+        else if (snapshot && snapshot.status === 'credential-missing') titleLines.push(t('tipNoKey'))
+        else if (snapshot && snapshot.status === 'unsupported') titleLines.push(t('tipUnsupported'))
         else if (snapshot && snapshot.signedIn === false) titleLines.push(t('tipSignedOut'))
         else if (low) titleLines.push(t('tipLow', { limit: fmtMoney(low.currency, low.threshold) }))
         if (amount) titleLines.push(t('tipBalance', { amount }))
@@ -640,7 +785,9 @@ window.__ModuleLoader__.load({
         const title = pending ? t('refreshingTip') : titleLines.join('\n')
 
         let aria = t('ariaBalance', { amount: amount || display })
-        if (!available) aria = t('ariaUnavailable')
+        if (snapshot && snapshot.status === 'credential-missing') aria = t('noKey')
+        else if (snapshot && snapshot.status === 'unsupported') aria = t('unsupported')
+        else if (!available) aria = t('ariaUnavailable')
         else if (snapshot && snapshot.signedIn === false) aria = t('ariaSignedOut')
         else if (state.error && !snapshot) aria = t('ariaError')
         else if (low) aria = t('ariaLow', { amount, limit: fmtMoney(low.currency, low.threshold) })
@@ -650,7 +797,7 @@ window.__ModuleLoader__.load({
         if (broken) dotTone = 'err'
         else if (settled) dotTone = 'ok'
 
-        let label = low ? t('low') : t('label')
+        let label = low ? t('low') : baseLabel
         let labelClass = low ? ' is-low' : ''
         if (pending) {
           label = t('refreshing')
@@ -661,6 +808,24 @@ window.__ModuleLoader__.load({
         } else if (broken) {
           label = t('refreshFailed')
           labelClass = ' is-err'
+        }
+
+        const openMenuAt = (x, y) => {
+          if (typeof showProviderMenu === 'function') showProviderMenu(x, y)
+        }
+        const onContextMenu = (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          const rect = event.currentTarget.getBoundingClientRect()
+          const keyboardless = event.clientX === 0 && event.clientY === 0
+          openMenuAt(keyboardless ? rect.left : event.clientX, keyboardless ? rect.bottom : event.clientY)
+        }
+        const onKeyDown = (event) => {
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault()
+            const rect = event.currentTarget.getBoundingClientRect()
+            openMenuAt(rect.left, rect.bottom)
+          }
         }
 
         const children = rail
@@ -695,10 +860,14 @@ window.__ModuleLoader__.load({
               title,
               'aria-label': aria,
               'aria-busy': pending ? 'true' : 'false',
+              'aria-haspopup': 'menu',
               'data-balance-badge': true,
               'data-tone': dotTone,
               'data-flash': flash,
+              'data-provider': providerId || undefined,
               onClick: refresh,
+              onContextMenu,
+              onKeyDown,
             }, children)))
       }
     }
@@ -873,7 +1042,71 @@ window.__ModuleLoader__.load({
 
       const store = createBalanceStore(locale)
       const thresholdStore = createThresholdStore()
-      const Action = createAction(locale, store, thresholdStore)
+
+      let disposeMenu = null
+      let menuHost = null
+      const ensureProviderMenu = () => {
+        let contextMenus = null
+        try {
+          contextMenus = service('contextMenus')
+        } catch {
+          contextMenus = null
+        }
+        if (!contextMenus || typeof contextMenus.open !== 'function') return null
+        if (menuHost !== contextMenus) {
+          if (typeof disposeMenu === 'function') {
+            try { disposeMenu() } catch { /* stale registry */ }
+          }
+          disposeMenu = null
+          menuHost = contextMenus
+        }
+        if (!disposeMenu && typeof contextMenus.register === 'function') {
+          try {
+            disposeMenu = contextMenus.register({
+              id: 'balance-badge.providers',
+              target: 'balance-badge.provider',
+              order: 0,
+              resolve: async () => {
+                const list = await store.loadProviders()
+                const selected = store.get().providerId
+                if (!Array.isArray(list) || list.length === 0) {
+                  return [{ id: 'empty', label: t('noProviders'), disabled: true }]
+                }
+                return list.map((provider) => ({
+                  id: `provider:${provider.id}`,
+                  label: `${provider.id === selected ? '✓ ' : ''}${providerDisplayName(provider, t)}`,
+                  run: () => store.selectProvider(provider.id),
+                }))
+              },
+            })
+          } catch {
+            disposeMenu = null
+          }
+        }
+        return contextMenus
+      }
+
+      effect(() => () => {
+        if (typeof disposeMenu === 'function') {
+          try { disposeMenu() } catch { /* already disposed */ }
+          disposeMenu = null
+        }
+        menuHost = null
+      }, 'balance-badge: provider menu')
+
+      ensureProviderMenu()
+
+      const showProviderMenu = (x, y) => {
+        const contextMenus = ensureProviderMenu()
+        if (!contextMenus) return
+        try {
+          contextMenus.open({ kind: 'balance-badge.provider', value: {} }, { x, y })
+        } catch {
+          /* the shell may be tearing down */
+        }
+      }
+
+      const Action = createAction(locale, store, thresholdStore, showProviderMenu)
       const Banner = createBanner(locale, store, thresholdStore)
       const ThresholdRow = createThresholdRow(locale, thresholdStore)
 
