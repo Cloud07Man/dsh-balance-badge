@@ -31,6 +31,7 @@ window.__ModuleLoader__.load({
     const DEFAULT_THRESHOLD = 5
     /** Which provider's balance the badge shows; stored per browser. */
     const PROVIDER_KEY = 'dsh.balance-badge.provider'
+    const PROVIDER_EXPLICIT_KEY = 'dsh.balance-badge.provider.explicit'
 
     function readStoredProvider() {
       try {
@@ -43,6 +44,18 @@ window.__ModuleLoader__.load({
 
     function writeStoredProvider(id) {
       try { window.localStorage.setItem(PROVIDER_KEY, String(id || '')) } catch { /* private mode */ }
+    }
+
+    function providerChoiceExplicit() {
+      try {
+        return window.localStorage.getItem(PROVIDER_EXPLICIT_KEY) === '1'
+      } catch {
+        return false
+      }
+    }
+
+    function markProviderChoiceExplicit() {
+      try { window.localStorage.setItem(PROVIDER_EXPLICIT_KEY, '1') } catch { /* private mode */ }
     }
 
     // ── copy ────────────────────────────────────────────────────────────────
@@ -277,6 +290,7 @@ window.__ModuleLoader__.load({
       let running = false
       let queued = false
       let providersPromise = null
+      let providersAt = 0
       /** Requests run one at a time, so a click lands on a real read. */
       let chain = Promise.resolve()
 
@@ -304,18 +318,31 @@ window.__ModuleLoader__.load({
               throw new Error((body && body.error) || `HTTP ${response.status}`)
             }
             const providers = body.providers.filter((item) => item && typeof item.id === 'string')
-            let selected = state.providerId
-            if (!providers.some((item) => item.id === selected)) {
-              const stored = readStoredProvider()
-              if (stored && providers.some((item) => item.id === stored)) {
+            const accountAvailable = body.accountAvailable === true || providers.some((item) => item.id === 'deepseek-account')
+            const has = (id) => providers.some((item) => item.id === id)
+            const stored = readStoredProvider()
+            let selected = state.providerId || stored
+            if (!has(selected)) {
+              if (selected === 'deepseek-account') {
+                // Keep the signed-out account pinned; its snapshot reports
+                // `signed-out` instead of silently showing another provider.
+              } else if (stored === 'deepseek-account') {
+                selected = 'deepseek-account'
+              } else if (stored && has(stored)) {
                 selected = stored
-              } else if (providers.some((item) => item.id === 'deepseek-account')) {
+              } else if (has('deepseek-account')) {
                 selected = 'deepseek-account'
               } else {
                 selected = providers.length > 0 ? providers[0].id : ''
               }
-              if (selected) writeStoredProvider(selected)
             }
+            if (!providerChoiceExplicit() && accountAvailable && stored === 'deepseek-official' && selected === 'deepseek-official') {
+              // Repair selections persisted by the build that auto-fell back
+              // from the account provider to deepseek-official after sign-out.
+              selected = 'deepseek-account'
+            }
+            if (selected && selected !== stored) writeStoredProvider(selected)
+            providersAt = Date.now()
             const switched = selected !== state.providerId
             update({
               providers,
@@ -390,6 +417,7 @@ window.__ModuleLoader__.load({
       function selectProvider(id) {
         if (!id || typeof id !== 'string') return Promise.resolve()
         if (state.providerId === id) return Promise.resolve(state)
+        markProviderChoiceExplicit()
         writeStoredProvider(id)
         update({ providerId: id, data: null, error: '' })
         return request(true)
@@ -399,13 +427,18 @@ window.__ModuleLoader__.load({
         if (!running) return
         clearTimeout(timer)
         timer = setTimeout(async () => {
+          if (Date.now() - providersAt > 15_000) {
+            try { await loadProviders() } catch { /* polling can still use the last list */ }
+          }
           await request(false)
           schedule()
         }, POLL_MS)
       }
 
       function onVisible() {
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible') request(false)
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          loadProviders().catch(() => {}).then(() => request(false))
+        }
       }
 
       function start() {
@@ -510,7 +543,7 @@ window.__ModuleLoader__.load({
 .bb-btn{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;column-gap:6px;
   box-sizing:border-box;width:100%;height:32px;min-width:0;
   padding:0 8px;border:1px solid transparent;border-radius:var(--dsw-radius-sm,8px);background:transparent;
-  color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:1;cursor:pointer;
+  color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:1.4;cursor:pointer;
   white-space:nowrap;-webkit-user-select:none;user-select:none;
   transition:background var(--bb-fast) var(--bb-ease),border-color var(--bb-fast) var(--bb-ease),color var(--bb-fast) var(--bb-ease)}
 .bb-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
@@ -533,13 +566,13 @@ window.__ModuleLoader__.load({
 .bb-btn:hover .bb-icon{color:var(--dsw-alias-label-secondary)}
 .bb-icon.is-low{color:var(--bb-ink-warn)}
 .bb-check{flex:none;color:var(--bb-ok);animation:bb-pop .26s var(--bb-ease)}
-.bb-label{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:400;letter-spacing:.01em;
+.bb-label{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px;line-height:1.4;font-weight:400;letter-spacing:.01em;
   color:var(--dsw-alias-label-secondary);transition:color var(--bb-fast) var(--bb-ease)}
 .bb-label.is-low{color:var(--bb-ink-warn);font-weight:500}
 .bb-label.is-ok{color:var(--bb-ink-ok);font-weight:500}
 .bb-label.is-err{color:var(--bb-ink-err);font-weight:500}
 .bb-amount{justify-self:end;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;font-feature-settings:'tnum' 1;letter-spacing:-.01em;
+  font-size:13px;line-height:1.4;font-weight:600;font-variant-numeric:tabular-nums;font-feature-settings:'tnum' 1;letter-spacing:-.01em;
   color:var(--dsw-alias-label-primary);animation:bb-tick .24s var(--bb-ease)}
 .bb-amount.is-muted{font-weight:500;color:var(--dsw-alias-label-secondary)}
 .bb-amount.is-low{color:var(--bb-ink-warn)}

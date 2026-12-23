@@ -39,7 +39,7 @@
 const API_PREFIX = '/api/balance-badge'
 
 /** Sent as the Client metadata version to the Platform. */
-const VERSION = '1.0.0'
+const VERSION = '1.1.1'
 
 /** Serve the cache without a network/Platform call for this long. */
 const FRESH_MS = 10_000
@@ -150,7 +150,7 @@ export function apply(ctx) {
   function bucketOf(providerId) {
     let bucket = state.buckets.get(providerId)
     if (!bucket) {
-      bucket = { snapshot: null, fetchedAt: 0, lastAttemptAt: 0, inFlight: null, lastError: null, lastErrorAt: 0 }
+      bucket = { snapshot: null, fetchedAt: 0, lastAttemptAt: 0, inFlight: null, lastError: null, lastErrorAt: 0, generation: 0 }
       state.buckets.set(providerId, bucket)
     }
     return bucket
@@ -219,6 +219,26 @@ export function apply(ctx) {
       totals: {},
       bonusTotals: {},
       links: null,
+      updatedAt: Date.now(),
+      stale: false,
+    }
+  }
+
+  function signedOutAccountSnapshot(provider, links) {
+    return {
+      ok: true,
+      available: true,
+      signedIn: false,
+      status: 'signed-out',
+      providerId: provider.id,
+      providerName: provider.name,
+      providerKind: provider.kind,
+      profile: null,
+      wallets: [],
+      bonusWallets: [],
+      totals: {},
+      bonusTotals: {},
+      links: links || null,
       updatedAt: Date.now(),
       stale: false,
     }
@@ -435,6 +455,12 @@ export function apply(ctx) {
       providers = await getProviders(true)
       provider = providers.find((item) => item.id === requestedId)
     }
+    // A signed-out account drops out of Settings → Models, but the badge may
+    // still be pinned to it. Keep serving the account route so it can report
+    // `signed-out` instead of silently falling back to another provider.
+    if (!provider && requestedId === 'deepseek-account' && accountProvider()) {
+      provider = { id: 'deepseek-account', name: 'DeepSeek Account', kind: 'account' }
+    }
     if (!provider) {
       provider = providers.find((item) => item.id === 'deepseek-account') || providers[0] || null
     }
@@ -546,11 +572,14 @@ export function apply(ctx) {
   async function fetchAccountSnapshot(account, locale, provider) {
     const accountState = await withTimeout(account.getState(), REQUEST_TIMEOUT_MS)
     const links = (accountState && accountState.links) || null
+    if (!accountState || accountState.status !== 'credential-stored') {
+      return signedOutAccountSnapshot(provider, links)
+    }
     const now = Date.now()
     const snapshot = {
       ok: true,
       available: true,
-      signedIn: Boolean(accountState && accountState.status === 'credential-stored'),
+      signedIn: true,
       status: 'ready',
       providerId: provider.id,
       providerName: provider.name,
@@ -563,11 +592,6 @@ export function apply(ctx) {
       links,
       updatedAt: now,
       stale: false,
-    }
-
-    if (!snapshot.signedIn) {
-      snapshot.status = 'signed-out'
-      return snapshot
     }
 
     const meta = {
@@ -684,9 +708,11 @@ export function apply(ctx) {
     }
 
     bucket.lastAttemptAt = Date.now()
+    const generation = bucket.generation
     let attempt
     attempt = fetchSnapshotFor(provider, locale)
       .then((snapshot) => {
+        if (bucket.generation !== generation) return bucket.snapshot || snapshot
         bucket.snapshot = snapshot
         bucket.fetchedAt = snapshot.updatedAt || Date.now()
         bucket.lastError = null
@@ -694,6 +720,7 @@ export function apply(ctx) {
         return snapshot
       })
       .catch((error) => {
+        if (bucket.generation !== generation && bucket.snapshot) return bucket.snapshot
         bucket.lastError = error
         bucket.lastErrorAt = Date.now()
         throw error
@@ -749,6 +776,30 @@ export function apply(ctx) {
     }, TURN_REFRESH_DELAY_MS)
   }
 
+  function invalidateAccountBucket(signedOut) {
+    const bucket = bucketOf('deepseek-account')
+    const previousLinks = bucket.snapshot && bucket.snapshot.links
+    bucket.generation += 1
+    bucket.inFlight = null
+    bucket.lastAttemptAt = 0
+    bucket.lastError = null
+    bucket.lastErrorAt = 0
+    if (signedOut) {
+      bucket.snapshot = signedOutAccountSnapshot(
+        { id: 'deepseek-account', name: 'DeepSeek Account', kind: 'account' },
+        previousLinks,
+      )
+      bucket.fetchedAt = Date.now()
+    } else {
+      bucket.snapshot = null
+      bucket.fetchedAt = 0
+    }
+    state.profile = null
+    state.profileAt = 0
+    state.providersCache = null
+    state.providersAt = 0
+  }
+
   function queryParam(req, name) {
     try {
       return new URL(req.url || '/', 'http://localhost').searchParams.get(name)
@@ -766,6 +817,7 @@ export function apply(ctx) {
       }
       return getProviders(true).then((providers) => ({
         ok: true,
+        accountAvailable: Boolean(accountProvider()),
         providers: providers.map((provider) => ({
           id: provider.id,
           name: provider.name,
@@ -787,6 +839,28 @@ export function apply(ctx) {
       return readSnapshot(provider, queryParam(req, 'locale'), force)
     }),
   }), 'balance-badge: snapshot endpoint')
+
+  ctx.effect(() => {
+    const onSignedOut = () => invalidateAccountBucket(true)
+    const onCredentialUpdated = (key) => {
+      if (typeof key !== 'string' || !key.startsWith('deepseek-account')) return
+      const account = accountProvider()
+      if (!account || typeof account.getState !== 'function') {
+        invalidateAccountBucket(false)
+        return
+      }
+      withTimeout(account.getState(), REQUEST_TIMEOUT_MS).then(
+        (accountState) => invalidateAccountBucket(!(accountState && accountState.status === 'credential-stored')),
+        () => invalidateAccountBucket(false),
+      )
+    }
+    const offSignedOut = ctx.on('deepseek-account/signed-out', onSignedOut)
+    const offCredential = ctx.on('credentials/record-updated', onCredentialUpdated)
+    return () => {
+      if (typeof offSignedOut === 'function') offSignedOut()
+      if (typeof offCredential === 'function') offCredential()
+    }
+  }, 'balance-badge: track account sign-out')
 
   ctx.effect(() => {
     const off = ctx.on('session/event', (session, event) => {

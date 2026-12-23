@@ -1,6 +1,6 @@
 {
   "name": "@local/balance-badge",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "description": "Shows the live balance of the selected model provider (DeepSeek Account, DeepSeek API, or configured OpenAI-compatible routes) directly in the left sidebar, warns when it drops below a configurable threshold, and switches providers from a right-click menu.",
   "author": "yu (Cloud07Man)",
