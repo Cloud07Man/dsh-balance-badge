@@ -39,7 +39,7 @@
 const API_PREFIX = '/api/balance-badge'
 
 /** Sent as the Client metadata version to the Platform. */
-const VERSION = '1.1.1'
+const VERSION = '1.1.2'
 
 /** Serve the cache without a network/Platform call for this long. */
 const FRESH_MS = 10_000

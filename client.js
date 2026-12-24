@@ -581,7 +581,8 @@ window.__ModuleLoader__.load({
   color:var(--dsw-alias-label-primary)}
 .bb-rail.is-muted{font-weight:500;color:var(--dsw-alias-label-secondary)}
 .bb-rail.is-low{color:var(--bb-ink-warn)}
-.bb-banner{display:flex;flex-wrap:wrap;align-items:center;gap:12px;width:100%;box-sizing:border-box;margin:0 0 8px;padding:11px 14px;
+.bb-banner-shell{box-sizing:border-box;width:100%;padding:0 var(--dsh-composer-side-clearance,16px);margin:0 0 8px}
+.bb-banner{display:flex;flex-wrap:wrap;align-items:center;gap:12px;box-sizing:border-box;width:100%;max-width:var(--dsh-composer-card-max-width,912px);margin:0 auto;padding:11px 14px;
   border-radius:var(--dsw-radius-md,12px);border:1px solid color-mix(in srgb,var(--bb-warn) 30%,transparent);
   background:color-mix(in srgb,var(--bb-warn) 10%,var(--dsw-alias-bg-layer-1));
   color:var(--dsw-alias-label-primary);font-size:13.5px;line-height:1.5}
@@ -925,32 +926,33 @@ window.__ModuleLoader__.load({
         const topUp = state.data && state.data.links ? state.data.links.topUpUrl : ''
         return h(Fragment, null,
           h('style', { key: 'css' }, CSS),
-          h('div', { className: 'bb-banner', role: 'status' },
-            h(WarnGlyph, { key: 'icon' }),
-            h('div', { className: 'bb-banner-body' },
-              h('div', { className: 'bb-banner-title' }, t('low')),
-              h('div', { className: 'bb-banner-text' },
-                t('lowBody', {
-                  amount: fmtMoney(low.currency, low.total),
-                  limit: fmtMoney(low.currency, low.threshold),
-                }))),
-            topUp
-              ? h('a', {
-                key: 'topup',
-                className: 'bb-banner-link',
-                href: topUp,
-                target: '_blank',
-                rel: 'noreferrer noopener',
-              }, t('topUp'))
-              : null,
-            h('button', {
-              key: 'close',
-              type: 'button',
-              className: 'bb-banner-close',
-              'aria-label': t('dismiss'),
-              title: t('dismiss'),
-              onClick: () => setDismissed(true),
-            }, '×')))
+          h('div', { className: 'bb-banner-shell' },
+            h('div', { className: 'bb-banner', role: 'status' },
+              h(WarnGlyph, { key: 'icon' }),
+              h('div', { className: 'bb-banner-body' },
+                h('div', { className: 'bb-banner-title' }, t('low')),
+                h('div', { className: 'bb-banner-text' },
+                  t('lowBody', {
+                    amount: fmtMoney(low.currency, low.total),
+                    limit: fmtMoney(low.currency, low.threshold),
+                  }))),
+              topUp
+                ? h('a', {
+                  key: 'topup',
+                  className: 'bb-banner-link',
+                  href: topUp,
+                  target: '_blank',
+                  rel: 'noreferrer noopener',
+                }, t('topUp'))
+                : null,
+              h('button', {
+                key: 'close',
+                type: 'button',
+                className: 'bb-banner-close',
+                'aria-label': t('dismiss'),
+                title: t('dismiss'),
+                onClick: () => setDismissed(true),
+              }, '×'))))
       }
     }
 
