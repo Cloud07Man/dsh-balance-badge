@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { Fragment, useEffect, useState } = React
+    const { Fragment, useEffect, useRef, useState } = React
 
     const ACTION_ID = 'balance-badge'
     const BANNER_ID = 'balance-badge-banner'
@@ -79,6 +79,7 @@ window.__ModuleLoader__.load({
         tipNoKey: 'This provider has no API key configured. Add one in Settings → Models.',
         tipUnsupported: 'No balance endpoint is available for this provider.',
         clickRefresh: 'Left-click to refresh · Right-click to switch API',
+        dragHint: 'Press and drag up or down to reorder',
         refreshing: 'Refreshing',
         refreshed: 'Refreshed',
         refreshFailed: 'Refresh failed',
@@ -123,6 +124,7 @@ window.__ModuleLoader__.load({
         tipNoKey: '这个提供商还没有可用的 API 密钥，请到 设置 → 模型 里配置',
         tipUnsupported: '没有找到这个提供商的余额查询接口',
         clickRefresh: '左键刷新余额，右键切换 API',
+        dragHint: '按住上下拖动可调整位置',
         refreshing: '刷新中',
         refreshed: '已更新',
         refreshFailed: '刷新失败',
@@ -524,6 +526,225 @@ window.__ModuleLoader__.load({
       return value
     }
 
+    // ── sidebar footer stacking / reorder ───────────────────────────────────
+    const FOOTER_ORDER_KEY = 'dsh.balance-badge.footer.order'
+
+    function readFooterOrder() {
+      try {
+        const raw = window.localStorage.getItem(FOOTER_ORDER_KEY)
+        const parsed = raw ? JSON.parse(raw) : []
+        return Array.isArray(parsed) ? parsed.filter((key) => typeof key === 'string') : []
+      } catch {
+        return []
+      }
+    }
+
+    function writeFooterOrder(keys) {
+      try {
+        window.localStorage.setItem(FOOTER_ORDER_KEY, JSON.stringify(keys))
+      } catch { /* private mode */ }
+    }
+
+    function footerItemElements(wrapper) {
+      if (!wrapper) return []
+      return Array.from(wrapper.children).filter((el) => {
+        if (el.tagName === 'STYLE' || el.tagName === 'SCRIPT' || el.tagName === 'LINK') return false
+        const style = window.getComputedStyle(el)
+        return style.display !== 'none' && style.display !== 'contents'
+      })
+    }
+
+    function footerItemBaseKey(wrapper) {
+      if (wrapper.querySelector('[data-balance-badge]')) return 'balance-badge'
+      const plugin = wrapper.getAttribute('data-plugin') || ''
+      const child = footerItemElements(wrapper)[0]
+      if (!child) return `${plugin || 'other'}:item`
+      const raw = child.getAttribute('class') || ''
+      const klass = raw.trim().split(/\s+/)[0] || child.tagName.toLowerCase()
+      return `${plugin || 'other'}:${klass}`
+    }
+
+    function footerItemKeys(wrappers) {
+      const counts = new Map()
+      return wrappers.map((wrapper) => {
+        const base = footerItemBaseKey(wrapper)
+        const count = counts.get(base) || 0
+        counts.set(base, count + 1)
+        return count === 0 ? base : `${base}#${count}`
+      })
+    }
+
+    function attachFooterReorder(root) {
+      const anchor = root.closest('[data-slot="sidebar.footer.action"]')
+      const host = anchor && anchor.parentElement
+      if (!anchor || !host) return undefined
+
+      const state = { drag: null, suppressClickUntil: 0, touched: new Set() }
+      const activeWrappers = () => Array.from(anchor.children).filter(
+        (el) => el.matches('[data-slot-item]') && footerItemElements(el).length > 0,
+      )
+      const keyMapFor = (all) => {
+        const keys = footerItemKeys(all)
+        return new Map(all.map((wrapper, index) => [wrapper, keys[index]]))
+      }
+      const itemRect = (wrapper) => {
+        const els = footerItemElements(wrapper)
+        if (els.length === 0) return null
+        let top = Infinity
+        let bottom = -Infinity
+        let left = Infinity
+        let right = -Infinity
+        for (const el of els) {
+          const rect = el.getBoundingClientRect()
+          if (rect.width === 0 && rect.height === 0) continue
+          if (rect.top < top) top = rect.top
+          if (rect.bottom > bottom) bottom = rect.bottom
+          if (rect.left < left) left = rect.left
+          if (rect.right > right) right = rect.right
+        }
+        if (!Number.isFinite(top) || !Number.isFinite(bottom)) return null
+        return { top, bottom, left, right, height: bottom - top, mid: (top + bottom) / 2 }
+      }
+      const visualWrappers = () => activeWrappers()
+        .map((wrapper) => ({ wrapper, rect: itemRect(wrapper) }))
+        .filter((item) => item.rect)
+        .sort((a, b) => (a.rect.top - b.rect.top) || (a.rect.left - b.rect.left))
+        .map((item) => item.wrapper)
+      const assignOrder = (order) => {
+        order.forEach((wrapper, index) => {
+          for (const el of footerItemElements(wrapper)) {
+            el.style.order = String(index)
+            el.setAttribute('data-bb-footer-item', '')
+            state.touched.add(el)
+          }
+        })
+      }
+      const applySavedOrder = () => {
+        if (state.drag) return
+        const all = activeWrappers()
+        if (all.length === 0) return
+        const keyMap = keyMapFor(all)
+        const saved = readFooterOrder()
+        const ordered = []
+        for (const key of saved) {
+          const found = all.find((wrapper) => keyMap.get(wrapper) === key && !ordered.includes(wrapper))
+          if (found) ordered.push(found)
+        }
+        for (const wrapper of all) {
+          if (!ordered.includes(wrapper)) ordered.push(wrapper)
+        }
+        assignOrder(ordered)
+      }
+      const removeWindowListeners = () => {
+        window.removeEventListener('pointermove', onPointerMove, true)
+        window.removeEventListener('pointerup', onPointerUp, true)
+        window.removeEventListener('pointercancel', onPointerUp, true)
+      }
+      const finishDrag = (event) => {
+        const drag = state.drag
+        if (!drag || (event && event.pointerId !== drag.pointerId)) return
+        if (drag.dragging) {
+          if (event && event.cancelable) event.preventDefault()
+          state.suppressClickUntil = performance.now() + 350
+          const keyMap = keyMapFor(activeWrappers())
+          writeFooterOrder(drag.order.map((wrapper) => keyMap.get(wrapper)).filter(Boolean))
+          host.removeAttribute('data-bb-footer-dragging')
+          document.body.classList.remove('bb-footer-reordering')
+          for (const el of footerItemElements(drag.wrapper)) el.removeAttribute('data-bb-drag-source')
+        }
+        state.drag = null
+        removeWindowListeners()
+      }
+      function onPointerMove(event) {
+        const drag = state.drag
+        if (!drag || event.pointerId !== drag.pointerId) return
+        const dx = event.clientX - drag.startX
+        const dy = event.clientY - drag.startY
+        if (!drag.dragging) {
+          if (Math.abs(dx) > 8 && Math.abs(dx) >= Math.abs(dy)) {
+            state.drag = null
+            removeWindowListeners()
+            return
+          }
+          if (Math.abs(dy) <= 5 || Math.abs(dy) <= Math.abs(dx)) return
+          drag.dragging = true
+          host.setAttribute('data-bb-footer-dragging', '')
+          document.body.classList.add('bb-footer-reordering')
+          drag.order = visualWrappers()
+          for (const el of footerItemElements(drag.wrapper)) el.setAttribute('data-bb-drag-source', '')
+        }
+        if (event.cancelable) event.preventDefault()
+        const remaining = drag.order.filter((wrapper) => wrapper !== drag.wrapper)
+        let insertIndex = remaining.length
+        for (let i = 0; i < remaining.length; i += 1) {
+          const rect = itemRect(remaining[i])
+          if (rect && event.clientY < rect.mid) {
+            insertIndex = i
+            break
+          }
+        }
+        const next = [...remaining.slice(0, insertIndex), drag.wrapper, ...remaining.slice(insertIndex)]
+        if (next.some((wrapper, index) => wrapper !== drag.order[index])) {
+          drag.order = next
+          assignOrder(next)
+        }
+      }
+      function onPointerUp(event) {
+        finishDrag(event)
+      }
+      const onPointerDown = (event) => {
+        if (event.button !== 0 || event.isPrimary === false) return
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const wrapper = target.closest('[data-slot-item]')
+        if (!wrapper || wrapper.parentElement !== anchor) return
+        if (footerItemElements(wrapper).length === 0) return
+        state.drag = {
+          wrapper,
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          dragging: false,
+          order: null,
+        }
+        window.addEventListener('pointermove', onPointerMove, true)
+        window.addEventListener('pointerup', onPointerUp, true)
+        window.addEventListener('pointercancel', onPointerUp, true)
+      }
+      const onClickCapture = (event) => {
+        if (performance.now() < state.suppressClickUntil) {
+          event.preventDefault()
+          event.stopPropagation()
+          event.stopImmediatePropagation()
+        }
+      }
+
+      const observer = new MutationObserver(() => {
+        if (state.drag) return
+        requestAnimationFrame(() => {
+          if (!state.drag) applySavedOrder()
+        })
+      })
+      observer.observe(anchor, { childList: true, subtree: true })
+      anchor.addEventListener('pointerdown', onPointerDown, true)
+      anchor.addEventListener('click', onClickCapture, true)
+      applySavedOrder()
+
+      return () => {
+        observer.disconnect()
+        anchor.removeEventListener('pointerdown', onPointerDown, true)
+        anchor.removeEventListener('click', onClickCapture, true)
+        removeWindowListeners()
+        host.removeAttribute('data-bb-footer-dragging')
+        document.body.classList.remove('bb-footer-reordering')
+        for (const el of state.touched) {
+          el.style.order = ''
+          el.removeAttribute('data-bb-footer-item')
+          el.removeAttribute('data-bb-drag-source')
+        }
+      }
+    }
+
     // ── styles ──────────────────────────────────────────────────────────────
     const CSS = `
 .bb-wrap,.bb-banner{
@@ -540,6 +761,12 @@ window.__ModuleLoader__.load({
   --bb-ink-err:color-mix(in srgb,var(--bb-err) 58%,var(--dsw-alias-label-primary))
 }
 .bb-wrap{display:flex;align-items:center;min-width:0;width:100%}
+div[data-bb-footer-stack]{display:flex;flex-direction:column;align-items:stretch;gap:2px}
+div[data-bb-footer-stack="rail"]{align-items:center}
+div[data-bb-footer-stack="rail"] .bb-wrap{width:auto}
+div[data-bb-footer-stack] [data-bb-footer-item]{transition:opacity .12s var(--bb-ease)}
+div[data-bb-footer-stack] [data-bb-footer-item][data-bb-drag-source]{opacity:.4;outline:1px dashed color-mix(in srgb,var(--dsw-alias-label-tertiary) 60%,transparent);outline-offset:-1px;border-radius:var(--dsw-radius-sm,8px)}
+body.bb-footer-reordering,body.bb-footer-reordering *{cursor:grabbing!important;user-select:none!important}
 .bb-btn{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;column-gap:6px;
   box-sizing:border-box;width:100%;height:32px;min-width:0;
   padding:0 8px;border:1px solid transparent;border-radius:var(--dsw-radius-sm,8px);background:transparent;
@@ -706,6 +933,12 @@ window.__ModuleLoader__.load({
         /** idle → pending → done | fail → idle; the click's own feedback cycle. */
         const [flash, setFlash] = useState('idle')
         const [refs] = useState(() => ({ flash: null, guard: null, alive: true }))
+        const rootRef = useRef(null)
+        const snapshot = state.data
+        const rail = Boolean(owner) && owner.wide === false
+        const pending = flash === 'pending'
+        const settled = flash === 'done'
+        const broken = flash === 'fail'
 
         useEffect(() => () => {
           refs.alive = false
@@ -713,11 +946,22 @@ window.__ModuleLoader__.load({
           clearTimeout(refs.guard)
         }, [])
 
-        const snapshot = state.data
-        const rail = Boolean(owner) && owner.wide === false
-        const pending = flash === 'pending'
-        const settled = flash === 'done'
-        const broken = flash === 'fail'
+        useEffect(() => {
+          const root = rootRef.current
+          const anchor = root && root.closest('[data-slot="sidebar.footer.action"]')
+          const host = anchor && anchor.parentElement
+          if (!host) return undefined
+          host.setAttribute('data-bb-footer-stack', rail ? 'rail' : 'wide')
+          return () => {
+            host.removeAttribute('data-bb-footer-stack')
+          }
+        }, [rail])
+
+        useEffect(() => {
+          const root = rootRef.current
+          if (!root) return undefined
+          return attachFooterReorder(root)
+        }, [])
 
         const refresh = () => {
           if (pending) return
@@ -816,6 +1060,7 @@ window.__ModuleLoader__.load({
         }
         if (state.error && snapshot) titleLines.push(t('tipError', { message: state.error }))
         titleLines.push(t('clickRefresh'))
+        titleLines.push(t('dragHint'))
         const title = pending ? t('refreshingTip') : titleLines.join('\n')
 
         let aria = t('ariaBalance', { amount: amount || display })
@@ -886,7 +1131,7 @@ window.__ModuleLoader__.load({
 
         return h(Fragment, null,
           h('style', { key: 'css' }, CSS),
-          h('span', { className: 'bb-wrap' },
+          h('span', { className: 'bb-wrap', ref: rootRef },
             h('button', {
               type: 'button',
               className: `bb-btn${rail ? ' is-rail' : ''}${pending ? ' is-refreshing' : ''}`
