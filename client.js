@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({
     /** Which provider's balance the badge shows; stored per browser. */
     const PROVIDER_KEY = 'dsh.balance-badge.provider'
     const PROVIDER_EXPLICIT_KEY = 'dsh.balance-badge.provider.explicit'
+    const DEEPSEEK_PLATFORM_URL = 'https://platform.deepseek.com/usage'
 
     function readStoredProvider() {
       try {
@@ -70,6 +71,8 @@ window.__ModuleLoader__.load({
         noKey: 'No API key',
         unsupported: 'Not supported',
         noProviders: 'No configured model providers',
+        openDeepSeekPlatform: 'Open DeepSeek Platform ↗',
+        openProviderPage: 'Open {provider} API page ↗',
         loading: '…',
         error: 'Balance failed',
         bonus: 'Includes {amount} bonus',
@@ -78,7 +81,7 @@ window.__ModuleLoader__.load({
         providerTip: 'Viewing: {provider}',
         tipNoKey: 'This provider has no API key configured. Add one in Settings → Models.',
         tipUnsupported: 'No balance endpoint is available for this provider.',
-        clickRefresh: 'Left-click to refresh · Right-click to switch API',
+        clickRefresh: 'Left-click to refresh · Right-click to switch or open API',
         dragHint: 'Press and drag up or down to reorder',
         refreshing: 'Refreshing',
         refreshed: 'Refreshed',
@@ -115,6 +118,8 @@ window.__ModuleLoader__.load({
         noKey: '未配置密钥',
         unsupported: '暂不支持',
         noProviders: '没有已配置的模型提供商',
+        openDeepSeekPlatform: '打开 DeepSeek 开放平台 ↗',
+        openProviderPage: '打开 {provider} 的 API 网页 ↗',
         loading: '…',
         error: '余额读取失败',
         bonus: '含赠送 {amount}',
@@ -123,7 +128,7 @@ window.__ModuleLoader__.load({
         providerTip: '正在查看：{provider}',
         tipNoKey: '这个提供商还没有可用的 API 密钥，请到 设置 → 模型 里配置',
         tipUnsupported: '没有找到这个提供商的余额查询接口',
-        clickRefresh: '左键刷新余额，右键切换 API',
+        clickRefresh: '左键刷新余额，右键切换或打开 API 网页',
         dragHint: '按住上下拖动可调整位置',
         refreshing: '刷新中',
         refreshed: '已更新',
@@ -237,6 +242,61 @@ window.__ModuleLoader__.load({
       if (!provider) return ''
       if (provider.id === 'deepseek-account') return t('accountProvider')
       return provider.name || provider.id
+    }
+
+    function providerWebUrl(provider) {
+      if (!provider) return ''
+      let candidate = typeof provider.webUrl === 'string' ? provider.webUrl.trim() : ''
+      if (!candidate) {
+        if (provider.id === 'deepseek-account' || provider.id === 'deepseek-official'
+          || provider.kind === 'account' || provider.kind === 'deepseek-api') {
+          candidate = DEEPSEEK_PLATFORM_URL
+        } else if (typeof provider.baseURL === 'string' && provider.baseURL.trim()) {
+          try {
+            candidate = `${new URL(provider.baseURL.trim()).origin}/`
+          } catch {
+            candidate = ''
+          }
+        }
+      }
+      if (!candidate) return ''
+      try {
+        const url = new URL(candidate)
+        return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : ''
+      } catch {
+        return ''
+      }
+    }
+
+    function providerWebLabel(provider, t) {
+      if (!provider) return ''
+      if (provider.id === 'deepseek-account' || provider.id === 'deepseek-official'
+        || provider.kind === 'account' || provider.kind === 'deepseek-api') {
+        return t('openDeepSeekPlatform')
+      }
+      return t('openProviderPage', { provider: providerDisplayName(provider, t) })
+    }
+
+    function openExternalUrl(raw) {
+      let target = ''
+      try {
+        const url = new URL(String(raw || ''))
+        if (url.protocol === 'http:' || url.protocol === 'https:') target = url.href
+      } catch {
+        target = ''
+      }
+      if (!target || typeof document === 'undefined') return
+      const link = document.createElement('a')
+      link.href = target
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.style.display = 'none'
+      document.body.appendChild(link)
+      try {
+        link.click()
+      } finally {
+        link.remove()
+      }
     }
 
     function fmtClock(time) {
@@ -1352,11 +1412,25 @@ body.bb-footer-reordering,body.bb-footer-reordering *{cursor:grabbing!important;
                 if (!Array.isArray(list) || list.length === 0) {
                   return [{ id: 'empty', label: t('noProviders'), disabled: true }]
                 }
-                return list.map((provider) => ({
+                const providerRows = list.map((provider) => ({
                   id: `provider:${provider.id}`,
                   label: `${provider.id === selected ? '✓ ' : ''}${providerDisplayName(provider, t)}`,
                   run: () => store.selectProvider(provider.id),
                 }))
+                const webLinks = []
+                const seenUrls = new Set()
+                for (const provider of list) {
+                  const url = providerWebUrl(provider)
+                  if (!url || seenUrls.has(url)) continue
+                  seenUrls.add(url)
+                  webLinks.push({
+                    id: `provider-web:${provider.id}`,
+                    label: providerWebLabel(provider, t),
+                    ...(webLinks.length === 0 ? { separatorBefore: true } : {}),
+                    run: () => openExternalUrl(url),
+                  })
+                }
+                return providerRows.concat(webLinks)
               },
             })
           } catch {

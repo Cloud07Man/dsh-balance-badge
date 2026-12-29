@@ -39,7 +39,7 @@
 const API_PREFIX = '/api/balance-badge'
 
 /** Sent as the Client metadata version to the Platform. */
-const VERSION = '1.3.0'
+const VERSION = '1.4.0'
 
 /** Serve the cache without a network/Platform call for this long. */
 const FRESH_MS = 10_000
@@ -56,6 +56,7 @@ const PROVIDERS_TTL_MS = 1_500
 
 const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance'
 const DEEPSEEK_TOP_UP_URL = 'https://platform.deepseek.com/top_up'
+const DEEPSEEK_PLATFORM_URL = 'https://platform.deepseek.com/usage'
 
 export const inject = ['webServer']
 
@@ -312,11 +313,45 @@ export function apply(ctx) {
     )
   }
 
+  function normalizeWebUrl(raw) {
+    if (typeof raw !== 'string') return ''
+    const text = raw.trim()
+    if (!text) return ''
+    try {
+      const url = new URL(text)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+      return url.href
+    } catch {
+      return ''
+    }
+  }
+
+  /**
+   * Pick the page a provider entry should open. An explicit `website` /
+   * `webUrl` / `dashboardUrl` / `consoleUrl` field wins when configured;
+   * otherwise custom API routes fall back to the origin of their baseURL.
+   */
+  function providerWebUrl(profile, baseURL) {
+    if (profile && typeof profile === 'object') {
+      for (const key of ['webUrl', 'website', 'dashboardUrl', 'consoleUrl']) {
+        const candidate = normalizeWebUrl(profile[key])
+        if (candidate) return candidate
+      }
+    }
+    const normalized = normalizeWebUrl(baseURL)
+    if (!normalized) return ''
+    try {
+      return `${new URL(normalized).origin}/`
+    } catch {
+      return ''
+    }
+  }
+
   /**
    * Project the configured rows of the Settings → Models page.
    * Mirrors `joinProviderDirectory` + the `configured` filter + the
    * DeepSeek Account catalog visibility rule from the models settings store.
-   * @returns {Promise<Array<{id:string,name:string,kind:string,apiKeyRef?:string,baseURL?:string}>>}
+   * @returns {Promise<Array<{id:string,name:string,kind:string,apiKeyRef?:string,baseURL?:string,webUrl?:string}>>}
    */
   async function computeProviders() {
     const llm = optional('llm')
@@ -395,6 +430,7 @@ export function apply(ctx) {
           id: providerId,
           name: entry.displayName || 'DeepSeek Account',
           kind: 'account',
+          webUrl: DEEPSEEK_PLATFORM_URL,
         })
         continue
       }
@@ -410,6 +446,7 @@ export function apply(ctx) {
           name: entry.displayName || 'DeepSeek API',
           kind: 'deepseek-api',
           apiKeyRef,
+          webUrl: DEEPSEEK_PLATFORM_URL,
         })
         continue
       }
@@ -422,6 +459,7 @@ export function apply(ctx) {
         kind: baseURL ? 'usage-api' : 'unsupported',
         apiKeyRef,
         baseURL,
+        webUrl: providerWebUrl(profile, baseURL),
       })
     }
     return providers
@@ -459,7 +497,7 @@ export function apply(ctx) {
     // still be pinned to it. Keep serving the account route so it can report
     // `signed-out` instead of silently falling back to another provider.
     if (!provider && requestedId === 'deepseek-account' && accountProvider()) {
-      provider = { id: 'deepseek-account', name: 'DeepSeek Account', kind: 'account' }
+      provider = { id: 'deepseek-account', name: 'DeepSeek Account', kind: 'account', webUrl: DEEPSEEK_PLATFORM_URL }
     }
     if (!provider) {
       provider = providers.find((item) => item.id === 'deepseek-account') || providers[0] || null
@@ -786,7 +824,7 @@ export function apply(ctx) {
     bucket.lastErrorAt = 0
     if (signedOut) {
       bucket.snapshot = signedOutAccountSnapshot(
-        { id: 'deepseek-account', name: 'DeepSeek Account', kind: 'account' },
+        { id: 'deepseek-account', name: 'DeepSeek Account', kind: 'account', webUrl: DEEPSEEK_PLATFORM_URL },
         previousLinks,
       )
       bucket.fetchedAt = Date.now()
@@ -822,6 +860,7 @@ export function apply(ctx) {
           id: provider.id,
           name: provider.name,
           kind: provider.kind,
+          webUrl: provider.webUrl || '',
         })),
       }))
     }),
