@@ -1,136 +1,136 @@
-# 💰 实时余额标识（balance-badge）
+**English** · [简体中文](README.zh-CN.md)
 
-一个 DeepSeek Harness 插件：把当前所选模型提供商的余额直接显示在左侧边栏底部，无需打开面板即可常驻查看，并自动保持更新。
+# 💰 Live Balance Badge (balance-badge)
 
-支持在侧边栏直接切换 DeepSeek 账号、DeepSeek API 以及已配置的自定义提供商，同时提供余额不足提醒。
+A DeepSeek Harness plugin that shows the balance of the currently selected model provider right in the sidebar footer, so it stays visible without opening a panel and updates automatically.
 
+Switch between DeepSeek Account, DeepSeek API, and configured custom providers directly from the sidebar, with low-balance alerts included.
 
+## ✨ Highlights
 
-## ✨ 功能亮点
+|                            |                                                                                                  |
+| :------------------------- | :----------------------------------------------------------------------------------------------- |
+| 💰 **Live balance**        | Keeps the balance of the selected model provider visible in the sidebar footer, with no panel to open. |
+| 🔄 **Multi-provider switch** | Right-click the badge to switch between DeepSeek Account, DeepSeek API, and custom providers, or open the corresponding API page. |
+| 🔔 **Low-balance alert**   | Three-layer warning: sidebar color change, a banner above the composer, and a configurable threshold. |
+| ↕️ **Free plugin ordering** | Stacks vertically with other footer entries such as the plugin marketplace; drag up or down to reorder and the order is remembered. |
+| 🖥️ **Wide and narrow sidebar** | Shows full details when expanded; shows only the amount in the 56 px collapsed rail. |
+| ⚡ **Instant refresh feedback** | Left-click to force refresh, with loading, success, and failure animations and status colors. |
 
-|                      |                                                              |
-| :------------------- | :----------------------------------------------------------- |
-| 💰 **实时余额**       | 在左侧边栏底部常驻显示当前模型提供商的余额，无需打开面板。   |
-| 🔄 **多提供商切换**   | 右键角标即可在 DeepSeek 账号、DeepSeek API 与自定义提供商之间切换，并可直接打开对应 API 网页。 |
-| 🔔 **余额不足提醒**   | 侧栏变色、输入框上方横幅与可配置阈值三层提醒。               |
-| ↕️ **多插件自由排序** | 与插件市场等其他底部入口纵向排列，可上下拖动调整顺序并自动记住。 |
-| 🖥️ **宽窄侧边栏适配** | 展开时显示完整信息，56 px 窄栏仅显示金额。                   |
-| ⚡ **即时刷新反馈**   | 左键强制刷新，支持加载、成功、失败动画与状态颜色反馈。       |
+## 🖼️ Preview
 
-## 🖼️ 效果预览
+|           Sidebar badge stacked with other plugins           |             Right-click provider menu             |
+| :----------------------------------------------------------: | :-----------------------------------------------: |
+| ![Sidebar badge and plugin entries stacked vertically](assets/preview-sidebar.png) | ![Right-click provider menu](assets/preview-provider-menu.png) |
 
-|                侧边栏余额角标与多插件纵向排列                |                   右键切换提供商                    |
-| :----------------------------------------------------------: | :-------------------------------------------------: |
-| ![侧边栏余额角标与多插件纵向排列](assets/preview-sidebar.png) | ![右键切换提供商](assets/preview-provider-menu.png) |
+## 🧩 Features
 
-## 🧩 功能特性
+### 💰 Sidebar balance badge
 
-### 💰 侧边栏余额角标
+- **Wide sidebar**: shows a wallet icon, `Balance` (or the current provider name), the balance amount, and a status dot.
+  - Shows `DeepSeek API` when DeepSeek API is selected.
+  - Shows the custom provider's name from **Settings → Models**, for example `gpt-6.3-Astra`.
+- **Narrow sidebar (56 px)**: shows only the amount to stay compact.
+- **Hover tooltip**: shows the current provider, balance, bonus balance, account name, last update time, refresh error, and action hints.
 
-- **宽侧边栏**：显示钱包图标、`账户余额`（或当前提供商名称）、余额数字和状态点。
-  - 选择 DeepSeek API 时显示 `DeepSeek API`。
-  - 选择自定义模型提供商时显示其在 **设置 → 模型** 中的名称，例如 `gpt-6.3-Astra`。
-- **窄侧边栏（56 px）**：仅显示金额，保持紧凑。
-- **悬停提示**：可查看当前提供商、余额、赠送余额、账号名、最近更新时间、刷新错误及操作提示。
+### 🔄 Multi-provider switching
 
-### 🔄 多提供商切换
+- **Right-click** the balance badge to open the provider menu. Options match the providers configured in **Settings → Models**.
+- The selected provider is marked with `✓`.
+- The bottom of the menu provides separate API page entries below a divider: DeepSeek Account and DeepSeek API open the DeepSeek Platform; custom providers open the origin of their `baseURL` by default, or you can specify a page with `website`, `webUrl`, `dashboardUrl`, or `consoleUrl` in the provider configuration.
+- Keyboard support: focus the badge and press `ContextMenu` or `Shift+F10` to open the menu.
+- The selection is stored locally in the browser and persists across restarts.
 
-- **右键单击**余额角标弹出提供商菜单，选项与 **设置 → 模型** 中已配置的提供商一致。
-- 当前选中的提供商前会显示 `✓`。
-- 菜单底部通过分隔线提供对应 API 网页入口：DeepSeek 账号与 DeepSeek API 打开 DeepSeek 开放平台；自定义提供商默认打开 `baseURL` 的站点根地址，也可在模型配置中使用 `website`、`webUrl`、`dashboardUrl` 或 `consoleUrl` 指定页面。
-- 支持键盘操作：角标聚焦后可使用 `ContextMenu` 或 `Shift+F10` 打开菜单。
-- 切换结果保存在浏览器本地，重启后保持。
+### 🔔 Low-balance alert
 
-### 🔔 余额不足提醒
+A single threshold controls three layers of alerts:
 
-由同一个阈值控制三层提醒：
+1. The **sidebar badge** turns amber and shows `Low balance`.
+2. A **banner above the composer** shows the current balance, threshold, a `Top up` link, and a dismiss button. The banner matches the composer width and adapts to window and sidebar resizing.
+3. Adjust the threshold in **Settings → General → Low balance alert**. The default is `¥5.00`; set it to `0` to turn alerts off.
 
-1. **侧边栏角标**变为琥珀色，并显示`余额不足`。
-2. **输入框上方横幅**显示当前余额、阈值、`去充值`链接和关闭按钮；横幅与下方输入框同宽，并随窗口和侧边栏宽度自适应。
-3. **设置 → 通用 → 余额不足提醒**中可调整阈值，默认 `¥5.00`；设为 `0` 可关闭提醒。
+Once the balance recovers above the threshold, the alert clears automatically. If it drops below the threshold again, the banner returns.
 
-余额恢复到阈值以上后，提醒自动解除；若再次跌破阈值，横幅会重新出现。
+### ⚡ Status and feedback
 
-### ⚡ 状态与反馈
+- **Signed out**: when viewing DeepSeek Account without a signed-in account, shows `Signed out` and clears the balance instead of falling back to another provider. Recovers automatically after signing in again.
+- **Account service unavailable**: shows `Unavailable`.
+- **API key missing**: shows `No API key`.
+- **No balance endpoint found**: shows `Not supported`.
+- **Refresh failed**: the status dot turns red and the last known amount is kept.
+- **Left-click refresh feedback**:
+  - Loading: the status dot becomes a spinner and the label shows `Refreshing`.
+  - Success: the label briefly shows `Refreshed`, with a green check, border, and tinted background.
+  - Failure: the badge shakes and shows a red `Refresh failed` for a few seconds.
+  - The loading animation always reflects a real read request, not a cache hit.
 
-- **未登录**：当前查看 DeepSeek 账号时显示`未登录`并清空余额，不会错误回退到其他提供商；重新登录后自动恢复。
-- **账户服务不可用**：显示`不可用`。
-- **API 未配置密钥**：显示`未配置密钥`。
-- **未找到余额接口**：显示`暂不支持`。
-- **刷新失败**：状态点变红并保留上一次已知金额。
-- **左键单击刷新的视觉反馈**：
-  - 加载中：状态点变为旋转图标，标签显示`刷新中`。
-  - 成功：标签短暂显示`已更新`，并带绿色对勾、边框和淡色背景。
-  - 失败：角标抖动并显示红色`刷新失败`，持续数秒。
-  - 加载动画始终对应真实读取请求，而非缓存读取。
+### ↕️ Multiple sidebar plugins
 
-### ↕️ 侧边栏多插件支持
+- When multiple plugin entries exist in the sidebar footer (for example, the plugin marketplace and the balance badge), they automatically **stack vertically** instead of being squeezed into one row.
+- Press and **drag any footer entry up or down** to reorder them, with a live preview while dragging.
+- The order is saved locally after dropping and persists across restarts or reloads.
+- Works in both expanded and collapsed sidebar states.
 
-- 当侧边栏底部同时存在多个插件入口（例如插件市场和余额角标）时，各入口自动**纵向排列**，不再挤在同一行。
-- 按住任意底部入口**上下拖动**即可调整顺序，拖动过程实时预览。
-- 松手后自动保存顺序到本地，重启或重新加载后保持。
-- 兼容侧边栏展开与折叠状态。
+## 📦 Installation
 
-## 📦 安装
-
-通过 GitHub 安装：
+Install from GitHub:
 
 ```bash
 dsh plugin add github:Cloud07Man/dsh-balance-badge
 ```
 
-仅安装到桌面 profile：
+Install only into the desktop profile:
 
 ```bash
 dsh plugin --profile desktop add github:Cloud07Man/dsh-balance-badge
 ```
 
-本地源码安装：
+Install from local source:
 
 ```text
-plugin_manager install_bundle <插件目录的绝对路径>
+plugin_manager install_bundle <absolute path to the plugin directory>
 ```
 
-## 🖱️ 使用说明
+## 🖱️ Usage
 
-| 操作                                 | 效果                         |
-| ------------------------------------ | ---------------------------- |
-| 左键单击余额角标                     | 强制刷新当前提供商的实时余额 |
-| 右键单击余额角标                     | 打开提供商切换菜单           |
-| 聚焦后按 `ContextMenu` / `Shift+F10` | 用键盘打开提供商切换菜单     |
-| 按住底部入口上下拖动                 | 调整侧边栏底部插件入口顺序   |
-| 设置 → 通用 → 余额不足提醒           | 修改提醒阈值或关闭提醒       |
-| 悬停余额角标                         | 查看详细余额信息和操作提示   |
+| Action                                              | Effect                                              |
+| --------------------------------------------------- | --------------------------------------------------- |
+| Left-click the balance badge                        | Force refresh the current provider's live balance   |
+| Right-click the balance badge                       | Open the provider switching menu                    |
+| Focus the badge and press `ContextMenu` / `Shift+F10` | Open the provider switching menu with the keyboard |
+| Press and drag a footer entry up or down            | Reorder sidebar footer plugin entries               |
+| Settings → General → Low balance alert              | Change the alert threshold or turn alerts off       |
+| Hover the balance badge                             | View detailed balance information and action hints  |
 
-## 🔌 余额来源
+## 🔌 Balance sources
 
-- **DeepSeek 账号**（`deepseek-account`）：读取已登录的 DeepSeek 账号服务余额。
-- **DeepSeek API**（`deepseek-official`）：使用提供商密钥（默认 `DEEPSEEK_API_KEY`）请求：
+- **DeepSeek Account** (`deepseek-account`): reads the balance from the signed-in DeepSeek Account service.
+- **DeepSeek API** (`deepseek-official`): uses the provider key (default `DEEPSEEK_API_KEY`) to request:
   - `GET https://api.deepseek.com/user/balance`
-- **自定义提供商**（例如 pi-ai 路由中的 `gpt-6.3-Astra`）：使用对应提供商密钥请求：
-  - `GET <baseURL>/v1/usage`（兼容 Moonveil 返回的 `remaining`、`balance`、`unit` 字段）
-  - 若不可用，则回退尝试 DeepSeek 兼容的 `GET <baseURL>/user/balance`
+- **Custom providers** (for example, `gpt-6.3-Astra` in a pi-ai route): use the provider key to request:
+  - `GET <baseURL>/v1/usage` (compatible with Moonveil fields `remaining`, `balance`, and `unit`)
+  - If unavailable, falls back to the DeepSeek-compatible `GET <baseURL>/user/balance`
 
-自定义提供商的名称、顺序以及密钥来源均跟随 DeepSeek Harness 的模型配置。
+Custom provider names, ordering, and key sources follow the DeepSeek Harness model configuration.
 
-## 🔄 数据刷新与缓存
+## 🔄 Data refresh and caching
 
-- 主机端按提供商分别缓存余额快照。
-- 浏览器每 4 秒轮询主机本地快照接口（当前所选提供商）。
-- 快照在 10 秒有效期内直接使用缓存；缓存过期时先返回旧数据，再在后台异步刷新，不阻塞轮询。
-- 会话结束（`turn/end`）会触发一次防抖刷新，使余额尽快跟随模型消耗更新。
-- 左键刷新或切换提供商路径（`refresh=1`）会等待真实读取结果。
+- The host caches balance snapshots separately for each provider.
+- The browser polls the local host snapshot endpoint every 4 seconds for the selected provider.
+- Snapshots are served from cache while fresher than 10 seconds. Once expired, stale data is returned first and refreshed asynchronously in the background without blocking polling.
+- At the end of a conversation turn (`turn/end`), a debounced refresh is triggered so the balance follows model usage promptly.
+- A left-click refresh or provider switch (`refresh=1`) waits for the real read result.
 
-## 💾 持久化存储
+## 💾 Persistence
 
-浏览器本地存储仅保存以下偏好；余额数据由主机进程按提供商缓存：
+Browser local storage stores only these preferences; balance data is cached per provider by the host process:
 
-- `dsh.balance-badge.provider`：当前选中的提供商 ID。
-- `dsh.balance-badge.provider.explicit`：是否由用户显式选择过提供商。
-- `dsh.balance-badge.threshold`：余额不足提醒阈值。
-- `dsh.balance-badge.footer.order`：侧边栏底部插件入口的自定义顺序。
+- `dsh.balance-badge.provider`: currently selected provider ID.
+- `dsh.balance-badge.provider.explicit`: whether the user has explicitly selected a provider.
+- `dsh.balance-badge.threshold`: low-balance alert threshold.
+- `dsh.balance-badge.footer.order`: custom order of sidebar footer plugin entries.
 
-## 🧩 接口
+## 🧩 API
 
 ```http
 GET /api/balance-badge/providers?locale=zh-CN
@@ -139,13 +139,13 @@ GET /api/balance-badge/snapshot?locale=zh-CN&provider=<id>[&refresh=1]
 
 ### `providers`
 
-返回 `{ ok, accountAvailable, providers: [{ id, name, kind }] }`。
+Returns `{ ok, accountAvailable, providers: [{ id, name, kind, webUrl }] }`. `webUrl` is the address used by the “Open API page” entries in the right-click menu.
 
-`providers` 按 **设置 → 模型** 页面中的顺序排列已配置的提供商；DeepSeek 账号未登录且模型目录为空时，账号提供商会从列表中隐藏，但仍保留账号可用性信息。
+`providers` follows the order of configured providers on the **Settings → Models** page. When no DeepSeek Account is signed in and the model catalogue is empty, the account provider is hidden from the list while account availability information is still returned.
 
 ### `snapshot`
 
-返回：
+Returns:
 
 ```json
 {
@@ -154,7 +154,7 @@ GET /api/balance-badge/snapshot?locale=zh-CN&provider=<id>[&refresh=1]
   "signedIn": true,
   "status": "ok",
   "providerId": "deepseek-account",
-  "providerName": "DeepSeek 账号",
+  "providerName": "DeepSeek Account",
   "providerKind": "account",
   "profile": {},
   "wallets": [],
@@ -167,14 +167,14 @@ GET /api/balance-badge/snapshot?locale=zh-CN&provider=<id>[&refresh=1]
 }
 ```
 
-插件只需要 `webServer` 能力；账户服务、LLM 目录、设置与凭据服务均为可选，缺失时会自动降级。
+The plugin only requires the `webServer` capability. Account, LLM catalogue, settings, and credentials services are optional and degrade gracefully when absent.
 
-## 📋 兼容性
+## 📋 Compatibility
 
-- 支持侧边栏展开视图和折叠窄栏视图。
-- 与 DeepSeek Harness 自带的侧边栏底部操作位兼容，也会与其他使用同一位置的插件纵向共存。
-- 无破坏性配置；升级不会修改既有提供商选择和提醒阈值。
+- Supports both the expanded sidebar and the collapsed narrow rail.
+- Compatible with DeepSeek Harness's built-in sidebar footer action and coexists vertically with other plugins using the same slot.
+- No destructive configuration; upgrades preserve existing provider selection and alert threshold settings.
 
-## 📄 许可证
+## 📄 License
 
 MIT
