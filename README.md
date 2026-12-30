@@ -19,9 +19,9 @@ Switch between DeepSeek Account, DeepSeek API, and configured custom providers d
 
 ## 🖼️ Preview
 
-|           Sidebar badge stacked with other plugins           |             Right-click provider menu             |
-| :----------------------------------------------------------: | :-----------------------------------------------: |
-| ![Sidebar badge and plugin entries stacked vertically](assets/preview-sidebar.png) | ![Right-click provider menu](assets/preview-provider-menu.png) |
+|        Sidebar plugin stack and drag-to-reorder        |             Right-click provider menu             |
+| :---------------------------------------------------: | :-----------------------------------------------: |
+| ![Sidebar plugin stack and drag-to-reorder](assets/preview-sidebar.gif) | ![Right-click provider menu](assets/preview-provider-menu.png) |
 
 ## 🧩 Features
 
