@@ -1414,7 +1414,7 @@ body.bb-footer-reordering,body.bb-footer-reordering *{cursor:grabbing!important;
                 }
                 const providerRows = list.map((provider) => ({
                   id: `provider:${provider.id}`,
-                  label: `${provider.id === selected ? '✓ ' : ''}${providerDisplayName(provider, t)}`,
+                  label: `${providerDisplayName(provider, t)}${provider.id === selected ? ' ✓' : ''}`,
                   run: () => store.selectProvider(provider.id),
                 }))
                 const webLinks = []
