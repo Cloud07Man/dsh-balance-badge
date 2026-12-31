@@ -929,22 +929,38 @@ body.bb-footer-reordering,body.bb-footer-reordering *{cursor:grabbing!important;
 `
 
     function WalletGlyph(props) {
-      const size = props.size || 14
+      const size = props.size || 16
       return h('svg', {
         className: `bb-icon${props.low ? ' is-low' : ''}`,
         width: size,
         height: size,
-        viewBox: '0 0 24 24',
+        viewBox: '7 7 51 47',
         fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.7,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
+        xmlns: 'http://www.w3.org/2000/svg',
         'aria-hidden': true,
       },
-        h('rect', { x: 2.8, y: 6.2, width: 18.4, height: 13.2, rx: 3 }),
-        h('path', { d: 'M2.8 10.6h18.4' }),
-        h('circle', { cx: 16.4, cy: 15, r: 1.15, fill: 'currentColor', stroke: 'none' }),
+        h('defs', null,
+          h('linearGradient', { id: 'bbWalletBody', x1: '10', y1: '17', x2: '46', y2: '54', gradientUnits: 'userSpaceOnUse' },
+            h('stop', { offset: '0', stopColor: '#7390FF' }),
+            h('stop', { offset: '0.5', stopColor: '#4D6BFE' }),
+            h('stop', { offset: '1', stopColor: '#2E46D8' }),
+          ),
+          h('linearGradient', { id: 'bbWalletPocket', x1: '34', y1: '31', x2: '55', y2: '49', gradientUnits: 'userSpaceOnUse' },
+            h('stop', { offset: '0', stopColor: '#FFFFFF' }),
+            h('stop', { offset: '1', stopColor: '#DCE7FF' }),
+          ),
+          h('linearGradient', { id: 'bbWalletCheck', x1: '40', y1: '10', x2: '54', y2: '28', gradientUnits: 'userSpaceOnUse' },
+            h('stop', { offset: '0', stopColor: '#3DDE9A' }),
+            h('stop', { offset: '1', stopColor: '#0B9A63' }),
+          ),
+        ),
+        h('rect', { x: 8, y: 23, width: 43, height: 30, rx: 10, fill: 'url(#bbWalletBody)' }),
+        h('path', { d: 'M13.5 28.6c2-1.4 4.4-2 7.5-2h15.5', fill: 'none', stroke: '#FFFFFF', strokeWidth: 1.8, strokeLinecap: 'round', opacity: 0.45 }),
+        h('rect', { x: 31, y: 32, width: 26, height: 16, rx: 8, fill: 'url(#bbWalletPocket)' }),
+        h('circle', { cx: 49.5, cy: 40, r: 2.5, fill: '#3D5AFE' }),
+        h('circle', { cx: 47, cy: 18.5, r: 10.3, fill: '#FFFFFF' }),
+        h('circle', { cx: 47, cy: 18.5, r: 8.3, fill: 'url(#bbWalletCheck)' }),
+        h('path', { d: 'M43.2 18.7l2.5 2.5 4.9-5.1', fill: 'none', stroke: '#FFFFFF', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round' }),
       )
     }
 
@@ -1199,7 +1215,7 @@ body.bb-footer-reordering,body.bb-footer-reordering *{cursor:grabbing!important;
                 ? h(SpinnerGlyph, { key: 'spin', size: 15 })
                 : settled
                   ? h(CheckGlyph, { key: 'check', size: 15 })
-                  : h(WalletGlyph, { key: 'glyph', size: 15, low: Boolean(low) }),
+                  : h(WalletGlyph, { key: 'glyph', size: 16, low: Boolean(low) }),
               h('span', { key: 'label', className: `bb-label${labelClass}` }, label)),
             h('span', {
               key: `amount-${display}`,
