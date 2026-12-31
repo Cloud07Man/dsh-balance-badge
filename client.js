@@ -244,6 +244,25 @@ window.__ModuleLoader__.load({
       return provider.name || provider.id
     }
 
+    function textDisplayWidth(text) {
+      let width = 0
+      for (const char of String(text || '')) {
+        const code = char.codePointAt(0)
+        const wide = code >= 0x1100 && (
+          code <= 0x115f || code === 0x2329 || code === 0x232a
+          || (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f)
+          || (code >= 0xac00 && code <= 0xd7a3)
+          || (code >= 0xf900 && code <= 0xfaff)
+          || (code >= 0xfe30 && code <= 0xfe4f)
+          || (code >= 0xff00 && code <= 0xff60)
+          || (code >= 0xffe0 && code <= 0xffe6)
+          || (code >= 0x20000 && code <= 0x3fffd)
+        )
+        width += wide ? 2 : 1
+      }
+      return width
+    }
+
     function providerWebUrl(provider) {
       if (!provider) return ''
       let candidate = typeof provider.webUrl === 'string' ? provider.webUrl.trim() : ''
@@ -1412,11 +1431,17 @@ body.bb-footer-reordering,body.bb-footer-reordering *{cursor:grabbing!important;
                 if (!Array.isArray(list) || list.length === 0) {
                   return [{ id: 'empty', label: t('noProviders'), disabled: true }]
                 }
-                const providerRows = list.map((provider) => ({
-                  id: `provider:${provider.id}`,
-                  label: `${providerDisplayName(provider, t)}${provider.id === selected ? ' ✓' : ''}`,
-                  run: () => store.selectProvider(provider.id),
-                }))
+                const providerNames = list.map((provider) => providerDisplayName(provider, t))
+                const maxProviderWidth = Math.max(...providerNames.map(textDisplayWidth))
+                const providerRows = list.map((provider, index) => {
+                  const name = providerNames[index]
+                  const checkGap = '\u00a0'.repeat(Math.max(0, maxProviderWidth - textDisplayWidth(name)) + 2)
+                  return {
+                    id: `provider:${provider.id}`,
+                    label: provider.id === selected ? `${name}${checkGap}✓` : name,
+                    run: () => store.selectProvider(provider.id),
+                  }
+                })
                 const webLinks = []
                 const seenUrls = new Set()
                 for (const provider of list) {
